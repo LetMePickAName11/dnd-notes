@@ -1,0 +1,79 @@
+# Self-hosting: run ./start.sh (Linux, Mac) or .\start.ps1 (Windows). See README.md.
+# By hand: copy .env.example to .env, fill it in, then `docker compose up -d`.
+# Without HTTPS the app is on http://localhost:8080, from this machine only (see BIND_ADDRESS).
+# With COMPOSE_PROFILES=https and DOMAIN set, Caddy serves it on https://DOMAIN.
+
+# Fixed name, so the data volumes are the same whatever this folder is called
+name: dnd-notes
+
+services:
+  app:
+    # VERSION in .env pins a release (e.g. 0.3.0); without it you get the newest one on every update
+    image: ghcr.io/letmepickaname11/dnd-notes:${VERSION:-latest}
+    restart: unless-stopped
+    ports:
+      # 127.0.0.1: only this machine (and Caddy) can reach it. 0.0.0.0: the whole network, without HTTPS.
+      - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-8080}:8080"
+    environment:
+      ConnectionStrings__Default: "Host=db;Database=dndnotes;Username=dndnotes;Password=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+      Instance__PublicUrl: "${PUBLIC_URL:-}"
+      # Only for links printed by the admin command line when PUBLIC_URL is empty
+      PORT: "${PORT:-8080}"
+      Instance__Registration: "${REGISTRATION:-InviteOnly}"
+      ReverseProxy__TrustForwardedHeaders: "${BEHIND_REVERSE_PROXY:-false}"
+      ReverseProxy__KnownNetworks: "${PROXY_NETWORKS:-}"
+      Storage__MaxUploadBytes: "${MAX_UPLOAD_BYTES:-10485760}"
+      Storage__MaxBytesPerGame: "${MAX_BYTES_PER_GAME:-209715200}"
+      Storage__MaxBytesPerUser: "${MAX_BYTES_PER_USER:-1073741824}"
+      Storage__MaxTotalBytes: "${MAX_TOTAL_BYTES:-10737418240}"
+      Instance__MaxGamesPerUser: "${MAX_GAMES_PER_USER:-20}"
+      Smtp__Host: "${SMTP_HOST:-}"
+      Smtp__Port: "${SMTP_PORT:-587}"
+      Smtp__Username: "${SMTP_USERNAME:-}"
+      Smtp__Password: "${SMTP_PASSWORD:-}"
+      Smtp__From: "${SMTP_FROM:-}"
+    volumes:
+      - app-data:/app/data
+    depends_on:
+      db:
+        condition: service_healthy
+
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: dndnotes
+      POSTGRES_USER: dndnotes
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}"
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U dndnotes -d dndnotes"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  # HTTPS for a public address; only runs with COMPOSE_PROFILES=https
+  caddy:
+    image: caddy:2-alpine
+    profiles: [https]
+    restart: unless-stopped
+    environment:
+      DOMAIN: "${DOMAIN:?Set DOMAIN in .env to use HTTPS}"
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Certificates; keep these, or Caddy asks Let's Encrypt for new ones on every start
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - app
+
+volumes:
+  app-data:
+  db-data:
+  caddy-data:
+  caddy-config:

@@ -1,0 +1,16 @@
+# HTTPS in front of the app. Caddy gets and renews a Let's Encrypt certificate for DOMAIN by itself;
+# ports 80 and 443 must reach this machine from the internet (see README.md, "Make it reachable for your group").
+{$DOMAIN} {
+	encode zstd gzip
+
+	header {
+		# Browsers only use HTTPS for this site from now on
+		Strict-Transport-Security "max-age=31536000"
+		# The app isn't meant to be shown inside other sites' frames
+		X-Frame-Options "DENY"
+		Referrer-Policy "same-origin"
+		-Server
+	}
+
+	reverse_proxy app:8080
+}
