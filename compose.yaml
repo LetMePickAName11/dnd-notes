@@ -26,7 +26,7 @@ services:
       Storage__MaxBytesPerGame: "${MAX_BYTES_PER_GAME:-209715200}"
       Storage__MaxBytesPerUser: "${MAX_BYTES_PER_USER:-1073741824}"
       Storage__MaxTotalBytes: "${MAX_TOTAL_BYTES:-10737418240}"
-      Instance__MaxGamesPerUser: "${MAX_GAMES_PER_USER:-20}"
+      Instance__AdminSetupToken: "${ADMIN_SETUP_TOKEN:-}"
       Smtp__Host: "${SMTP_HOST:-}"
       Smtp__Port: "${SMTP_PORT:-587}"
       Smtp__Username: "${SMTP_USERNAME:-}"
@@ -34,6 +34,16 @@ services:
       Smtp__From: "${SMTP_FROM:-}"
     volumes:
       - app-data:/app/data
+    # A cap on the app's memory, so a heavy upload can't take the whole machine down (images are processed one at a
+    # time and take a few hundred MB at most). Raise MEMORY_LIMIT in .env on a big server if needed.
+    mem_limit: "${MEMORY_LIMIT:-1g}"
+    # The image has no curl, so bash asks /healthz itself (app and database). "docker compose ps" shows the result.
+    healthcheck:
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /healthz HTTP/1.0\\r\\nHost: localhost\\r\\n\\r\\n' >&3 && grep -q ' 200 ' <&3"]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
     depends_on:
       db:
         condition: service_healthy

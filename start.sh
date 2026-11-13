@@ -2,12 +2,14 @@
 # One command to run your own server. Usage:
 #   ./start.sh            first run and every start: creates .env if needed, starts, waits until it's up
 #   ./start.sh update     back up, download the newest version, then restart
-#   ./start.sh backup     copy the database and uploads into ./backups/<date>
+#   ./start.sh backup     copy the database and uploads into ./backups/<date>, keeping the newest 14
 #   ./start.sh logs       follow the app's log
 #   ./start.sh stop       stop everything (your data stays)
 #   ./start.sh admin ...  maintenance, e.g. "./start.sh admin reset-link <username>" (see "./start.sh admin help")
 set -euo pipefail
 cd "$(dirname "$0")"
+# .env holds the database password and backups hold everything: only this user may read what's created here
+umask 077
 
 say() { printf '\n%s\n' "$*"; }
 fail() { printf '\nError: %s\n' "$*" >&2; exit 1; }
@@ -23,6 +25,7 @@ ensure_env() {
     cp .env.example .env
     say "Created .env from .env.example."
   fi
+  chmod 600 .env
   if [ -z "$(env_value POSTGRES_PASSWORD)" ]; then
     local password
     password="$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 40)"
@@ -32,6 +35,13 @@ ensure_env() {
       printf '\nPOSTGRES_PASSWORD=%s\n' "$password" >> .env
     fi
     say "Generated a database password in .env. Keep that file safe; it isn't needed anywhere else."
+  fi
+  if ! grep -qE '^ADMIN_SETUP_TOKEN=' .env; then
+    printf '\nADMIN_SETUP_TOKEN=%s\n' "$(LC_ALL=C tr -dc 'a-z0-9' </dev/urandom | head -c 12)" >> .env
+  elif [ -z "$(env_value ADMIN_SETUP_TOKEN)" ]; then
+    local token
+    token="$(LC_ALL=C tr -dc 'a-z0-9' </dev/urandom | head -c 12)"
+    sed -i.bak "s/^ADMIN_SETUP_TOKEN=.*/ADMIN_SETUP_TOKEN=${token}/" .env && rm -f .env.bak
   fi
 }
 
@@ -44,7 +54,9 @@ wait_until_up() {
     if curl -fsS "${url}/healthz" >/dev/null 2>&1; then
       local public; public="$(env_value PUBLIC_URL)"
       say "Running. Open ${public:-$url}"
-      say "The first account you create becomes the server's admin. Create yours before anyone else can reach the server."
+      if curl -fsS "${url}/api/auth/options" 2>/dev/null | grep -q '"isFirstAccount":true'; then
+        say "Create your account first: it becomes the server's admin. Sign-up asks for this setup code: $(env_value ADMIN_SETUP_TOKEN)"
+      fi
       return 0
     fi
     printf '.'; sleep 2
@@ -58,7 +70,11 @@ backup() {
   docker compose exec -T db pg_dump -U dndnotes -d dndnotes -Fc -f /tmp/dndnotes.dump
   docker compose cp db:/tmp/dndnotes.dump "$dir/dndnotes.dump"
   docker compose cp app:/app/data "$dir/data"
+  chmod -R go-rwx backups 2>/dev/null || true
   say "Backed up to $dir. Keep a copy somewhere other than this machine."
+  # Keep the newest KEEP_BACKUPS (default 14); older ones are removed
+  local keep; keep="$(env_value KEEP_BACKUPS)"; keep="${keep:-14}"
+  ls -1d backups/*/ 2>/dev/null | sort -r | tail -n +"$((keep + 1))" | while read -r old; do rm -rf "$old"; done
 }
 
 case "${1:-start}" in

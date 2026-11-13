@@ -1,7 +1,7 @@
 # One command to run your own server (Windows PowerShell). Usage:
 #   .\start.ps1            first run and every start: creates .env if needed, starts, waits until it's up
 #   .\start.ps1 update     back up, download the newest version, then restart
-#   .\start.ps1 backup     copy the database and uploads into .\backups\<date>
+#   .\start.ps1 backup     copy the database and uploads into .\backups\<date>, keeping the newest 14
 #   .\start.ps1 logs       follow the app's log
 #   .\start.ps1 stop       stop everything (your data stays)
 #   .\start.ps1 admin ...  maintenance, e.g. ".\start.ps1 admin reset-link <username>" (see ".\start.ps1 admin help")
@@ -42,6 +42,19 @@ function Ensure-Env {
         [System.IO.File]::WriteAllLines((Join-Path $PSScriptRoot ".env"), [string[]]$content)
         Write-Host "Generated a database password in .env. Keep that file safe; it isn't needed anywhere else."
     }
+    if (-not (Get-EnvValue "ADMIN_SETUP_TOKEN")) {
+        $chars = [char[]]"abcdefghijklmnopqrstuvwxyz0123456789"
+        $bytes = New-Object byte[] 12
+        [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+        $token = -join ($bytes | ForEach-Object { $chars[$_ % $chars.Length] })
+        $content = @(Get-Content .env)
+        if ($content -match "^ADMIN_SETUP_TOKEN=") {
+            $content = $content -replace "^ADMIN_SETUP_TOKEN=.*", "ADMIN_SETUP_TOKEN=$token"
+        } else {
+            $content += "ADMIN_SETUP_TOKEN=$token"
+        }
+        [System.IO.File]::WriteAllLines((Join-Path $PSScriptRoot ".env"), [string[]]$content)
+    }
 }
 
 function Wait-UntilUp {
@@ -53,7 +66,12 @@ function Wait-UntilUp {
             Invoke-WebRequest "$url/healthz" -UseBasicParsing -TimeoutSec 3 *> $null
             $public = Get-EnvValue "PUBLIC_URL"; if (-not $public) { $public = $url }
             Write-Host "`n`nRunning. Open $public"
-            Write-Host "The first account you create becomes the server's admin. Create yours before anyone else can reach the server."
+            try {
+                $options = Invoke-RestMethod "$url/api/auth/options" -TimeoutSec 3
+                if ($options.isFirstAccount) {
+                    Write-Host "Create your account first: it becomes the server's admin. Sign-up asks for this setup code: $(Get-EnvValue 'ADMIN_SETUP_TOKEN')"
+                }
+            } catch { }
             return
         } catch { Write-Host -NoNewline "."; Start-Sleep -Seconds 2 }
     }
@@ -67,6 +85,9 @@ function Backup {
     docker compose cp db:/tmp/dndnotes.dump "$dir\dndnotes.dump"
     docker compose cp app:/app/data "$dir\data"
     Write-Host "`nBacked up to $dir. Keep a copy somewhere other than this machine."
+    # Keep the newest KEEP_BACKUPS (default 14); older ones are removed
+    $keep = Get-EnvValue "KEEP_BACKUPS"; if (-not $keep) { $keep = 14 }
+    Get-ChildItem backups -Directory | Sort-Object Name -Descending | Select-Object -Skip ([int]$keep) | Remove-Item -Recurse -Force
 }
 
 switch ($Command) {

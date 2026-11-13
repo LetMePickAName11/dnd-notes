@@ -1,7 +1,17 @@
 # HTTPS in front of the app. Caddy gets and renews a Let's Encrypt certificate for DOMAIN by itself;
 # ports 80 and 443 must reach this machine from the internet (see README.md, "Make it reachable for your group").
 {$DOMAIN} {
-	encode zstd gzip
+	# Compress the app's own files, not API answers: compressing secrets next to text an attacker can influence
+	# leaks them (BREACH). The app does the same when it runs without Caddy.
+	@static not path /api/*
+	encode @static zstd gzip
+
+	# Turn away oversized requests before they reach the app (it allows 10 MB images by default).
+	# Importing a whole game (admin only) is the exception.
+	@notImport not path /api/admin/games/import
+	request_body @notImport {
+		max_size 12MB
+	}
 
 	header {
 		# Browsers only use HTTPS for this site from now on

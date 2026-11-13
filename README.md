@@ -28,9 +28,12 @@ The script checks that Docker is running, creates `.env` with a random database 
 and starts everything, and tells you the address once it's up. Run the same command after a restart of the machine
 if the app isn't running (it normally restarts by itself with Docker).
 
-Open http://localhost:8080 and **create your account first**: the first account becomes the server's admin. By
-default the app only answers on this machine (`BIND_ADDRESS=127.0.0.1`), so nobody else can get there before you;
-make your account before opening it up to others (step 2).
+Open http://localhost:8080 and **create your account first**: the first account becomes the server's admin. Sign-up
+asks for the setup code the script printed (it's also `ADMIN_SETUP_TOKEN` in `.env`), so nobody else can claim the
+server before you. By default the app only answers on this machine anyway (`BIND_ADDRESS=127.0.0.1`).
+
+As the admin you create the games (My games, New game). Invite your group from a game's settings. If someone else
+runs the game, invite them and make them its owner under Players; you can stay in as a player or leave.
 
 Other commands: `update`, `backup`, `logs`, `stop` and `admin` (below), e.g. `./start.sh logs`.
 
@@ -82,7 +85,19 @@ after you change that number. The Releases page lists what changed in each versi
 ## Backups
 
 Two things hold all data: the database and the uploaded images. `./start.sh backup` (or `.\start.ps1 backup`)
-copies both into `backups/<date>`. By hand, these commands work the same in bash and PowerShell:
+copies both into `backups/<date>` and keeps the newest 14 (`KEEP_BACKUPS` in `.env`).
+
+**Every night, automatically**: let the machine's scheduler run it.
+
+- Linux, Mac: `crontab -e` and add a line like
+  `30 4 * * * cd /path/to/dnd-notes && ./start.sh backup >> backups/backup.log 2>&1`
+- Windows: in Task Scheduler, create a daily task with program `powershell`, arguments
+  `-ExecutionPolicy Bypass -File C:\path\to\dnd-notes\start.ps1 backup`, and "Start in" set to that folder.
+
+Backups on the same disk don't help if that disk fails: copy the `backups` folder elsewhere now and then (a USB
+drive, another computer, a cloud folder you trust).
+
+By hand, these commands work the same in bash and PowerShell:
 
 ```bash
 # Back up (to the current folder)
@@ -103,7 +118,7 @@ just has to log in again). Keep copies somewhere other than the server itself.
 
 ## Locked out, or the admin forgot their password
 
-Without email, password resets go through the admin (Settings, Accounts). If the admin can't log in either, use
+Without email, password resets go through the admin (Server, Accounts). If the admin can't log in either, use
 the command line on the server:
 
 ```bash
@@ -114,6 +129,18 @@ the command line on the server:
 ```
 
 On Windows use `.\start.ps1 admin ...`; without the scripts, `docker compose exec app dotnet DndNotes.Api.dll admin ...`.
+
+## The Server page
+
+As the admin you get a **Server** page (next to Settings) with:
+
+- an overview: version, accounts, games, image storage per game and free disk space;
+- who may create accounts (overrides `REGISTRATION` in `.env` until you set it back);
+- accounts: reset links, new accounts, usernames, unlocking, retiring and deleting;
+- all games, to take one over or **import** one from an export zip (a game moved from another server, or brought
+  back from a player's export);
+- the **activity log**: who did what and when, per game or for the whole server. Private things are only described
+  as "a private note" and the like, never by name.
 
 ## Logs
 
@@ -130,9 +157,8 @@ service's `environment` in `compose.yaml`.
 | What | Where |
 | --- | --- |
 | Who can sign up | `REGISTRATION`: `Open`, `InviteOnly` (default) or `Closed` |
-| Password reset emails | `SMTP_*`; without them the admin makes reset links under Settings |
+| Password reset emails | `SMTP_*`; without them the admin makes reset links on the Server page |
 | Upload limits | `MAX_UPLOAD_BYTES`, `MAX_BYTES_PER_GAME`, `MAX_BYTES_PER_USER`, `MAX_TOTAL_BYTES` |
-| Games per player | `MAX_GAMES_PER_USER` |
 | Health check for monitoring | `GET /healthz` (app and database) |
 
 If you use your own reverse proxy instead of Caddy (nginx, Traefik), forward to `127.0.0.1:8080`, set
