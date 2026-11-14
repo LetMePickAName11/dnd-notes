@@ -55,6 +55,38 @@ function Ensure-Env {
         }
         [System.IO.File]::WriteAllLines((Join-Path $PSScriptRoot ".env"), [string[]]$content)
     }
+    Add-MissingSettings
+}
+
+# A newer version can bring new settings in .env.example. Ones missing from .env (set or commented out) are
+# copied to its end with their comments and defaults; nothing already in .env is changed.
+function Add-MissingSettings {
+    $have = @{}
+    foreach ($line in Get-Content .env) { if ($line -cmatch '^#?([A-Z_][A-Z0-9_]*)=') { $have[$Matches[1]] = $true } }
+    $added = @()
+    $names = @()
+    $comments = @()
+    foreach ($line in Get-Content .env.example) {
+        if ($line -cmatch '^#?([A-Z_][A-Z0-9_]*)=') {
+            $name = $Matches[1]
+            if (-not $have.ContainsKey($name)) {
+                $added += $comments
+                $added += $line
+                $names += $name
+                $have[$name] = $true
+            }
+            $comments = @()
+        } elseif ($line.StartsWith("#")) {
+            $comments += $line
+        } else {
+            $comments = @()
+        }
+    }
+    if ($added.Count -gt 0) {
+        $content = @(Get-Content .env) + "" + "# --- Added from .env.example by a newer version ---" + $added
+        [System.IO.File]::WriteAllLines((Join-Path $PSScriptRoot ".env"), [string[]]$content)
+        Write-Host "Added new settings to the end of .env with their defaults: $($names -join ', ')"
+    }
 }
 
 function Wait-UntilUp {
@@ -91,7 +123,12 @@ function Backup {
 }
 
 switch ($Command) {
-    "start" { Ensure-Env; docker compose up -d --build; Wait-UntilUp }
+    "start" {
+        Ensure-Env
+        docker compose up -d --build
+        if ($LASTEXITCODE -ne 0) { Fail "Docker Compose couldn't start the app; see the message above. Settings are in .env." }
+        Wait-UntilUp
+    }
     "update" {
         Ensure-Env
         if ((docker compose ps --status running --services 2>$null) -contains "db") { Backup }
@@ -99,6 +136,7 @@ switch ($Command) {
         # --ignore-buildable: skip an app you build yourself (compose.build.yaml); older Compose versions lack it
         docker compose pull --ignore-buildable 2>$null; if ($LASTEXITCODE -ne 0) { docker compose pull }
         docker compose up -d --build
+        if ($LASTEXITCODE -ne 0) { Fail "Docker Compose couldn't start the app; see the message above. Settings are in .env." }
         # The replaced version's image is now unused; free the space
         docker image prune -f | Out-Null
         Wait-UntilUp

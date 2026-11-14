@@ -69,7 +69,17 @@ services:
     profiles: [https]
     restart: unless-stopped
     environment:
-      DOMAIN: "${DOMAIN:?Set DOMAIN in .env to use HTTPS}"
+      # Not "${DOMAIN:?...}": Compose checks that for every service, even ones whose profile is off, so a fresh
+      # setup without HTTPS would fail. Caddy checks it itself instead (command below).
+      DOMAIN: "${DOMAIN:-}"
+    command:
+      - sh
+      - -c
+      - |
+        if [ -z "$$DOMAIN" ]; then
+          echo "Set DOMAIN in .env to use HTTPS (see README.md)"; exit 1
+        fi
+        exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
     ports:
       - "80:80"
       - "443:443"

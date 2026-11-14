@@ -43,6 +43,29 @@ ensure_env() {
     token="$(LC_ALL=C tr -dc 'a-z0-9' </dev/urandom | head -c 12)"
     sed -i.bak "s/^ADMIN_SETUP_TOKEN=.*/ADMIN_SETUP_TOKEN=${token}/" .env && rm -f .env.bak
   fi
+  add_missing_settings
+}
+
+# A newer version can bring new settings in .env.example. Ones missing from .env (set or commented out) are
+# copied to its end with their comments and defaults; nothing already in .env is changed.
+add_missing_settings() {
+  local added names
+  added="$(awk '
+    { sub(/\r$/, "") }
+    NR == FNR { if (match($0, /^#?[A-Z_][A-Z0-9_]*=/)) { k = substr($0, 1, RLENGTH - 1); sub(/^#/, "", k); have[k] = 1 } next }
+    match($0, /^#?[A-Z_][A-Z0-9_]*=/) {
+      k = substr($0, 1, RLENGTH - 1); sub(/^#/, "", k)
+      if (!(k in have)) { printf "%s%s\n", comments, $0; have[k] = 1 }
+      comments = ""; next
+    }
+    /^#/ { comments = comments $0 "\n"; next }
+    { comments = "" }
+  ' .env .env.example)"
+  if [ -n "$added" ]; then
+    printf '\n# --- Added from .env.example by a newer version ---\n%s\n' "$added" >> .env
+    names="$(printf '%s\n' "$added" | grep -oE '^#?[A-Z_][A-Z0-9_]*=' | tr -d '#=' | paste -sd, - | sed 's/,/, /g')"
+    say "Added new settings to the end of .env with their defaults: $names"
+  fi
 }
 
 wait_until_up() {

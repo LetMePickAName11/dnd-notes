@@ -1,0 +1,5 @@
+# Your settings, passwords and backups stay on this machine: never commit them
+.env
+.env.*
+!.env.example
+backups/
