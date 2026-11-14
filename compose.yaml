@@ -82,6 +82,29 @@ services:
     depends_on:
       - app
 
+  # Keeps a DuckDNS name (DUCKDNS_SUBDOMAIN.duckdns.org) pointing at this connection's public IP address.
+  # Only runs with "duckdns" in COMPOSE_PROFILES. Asks DuckDNS every 5 minutes; DuckDNS sees the address the
+  # request comes from, so nothing else is needed. Any reply other than OK is printed: docker compose logs duckdns
+  duckdns:
+    image: alpine:3
+    profiles: [duckdns]
+    restart: unless-stopped
+    environment:
+      DUCKDNS_SUBDOMAIN: "${DUCKDNS_SUBDOMAIN:-}"
+      DUCKDNS_TOKEN: "${DUCKDNS_TOKEN:-}"
+    command:
+      - sh
+      - -c
+      - |
+        if [ -z "$$DUCKDNS_SUBDOMAIN" ] || [ -z "$$DUCKDNS_TOKEN" ]; then
+          echo "Set DUCKDNS_SUBDOMAIN and DUCKDNS_TOKEN in .env to use DuckDNS"; exit 1
+        fi
+        while true; do
+          answer="$$(wget -qO- "https://www.duckdns.org/update?domains=$${DUCKDNS_SUBDOMAIN}&token=$${DUCKDNS_TOKEN}&ip=" 2>&1)"
+          [ "$$answer" = "OK" ] || echo "$$(date) DuckDNS update failed: $$answer (check DUCKDNS_SUBDOMAIN and DUCKDNS_TOKEN)"
+          sleep 300
+        done
+
 volumes:
   app-data:
   db-data:

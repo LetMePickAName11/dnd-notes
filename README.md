@@ -45,6 +45,20 @@ optional) handles HTTPS and renews its Let's Encrypt certificate automatically. 
 1. **A domain name** pointing at your public IP address, e.g. `notes.example.com`.
    Let's Encrypt doesn't issue certificates for bare IP addresses. If your home IP changes now and then, use
    dynamic DNS (many routers have it built in, or your DNS provider may offer an updater).
+   **Free option, DuckDNS:** sign in at https://www.duckdns.org, add a name (e.g. `mygroup` gives
+   `mygroup.duckdns.org`), and copy the token shown at the top of the page. Put both in `.env` and add `duckdns`
+   to `COMPOSE_PROFILES`; a small container then keeps the name pointing at your IP:
+
+   ```ini
+   DOMAIN=mygroup.duckdns.org
+   COMPOSE_PROFILES=https,duckdns
+   PUBLIC_URL=https://mygroup.duckdns.org
+   DUCKDNS_SUBDOMAIN=mygroup
+   DUCKDNS_TOKEN=<the token from the DuckDNS page>
+   ```
+
+   The token lets anyone point your name elsewhere: keep it in `.env` only. If it leaks, make a new one on the
+   DuckDNS page.
 2. **Port forwarding** on the router: TCP 80 and TCP+UDP 443 to the machine running Docker.
    Port 80 is needed for getting the certificate and for redirecting to HTTPS.
    Don't forward 8080 or 5432.
