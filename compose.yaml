@@ -20,6 +20,7 @@ services:
       # Only for links printed by the admin command line when PUBLIC_URL is empty
       PORT: "${PORT:-8080}"
       Instance__Registration: "${REGISTRATION:-InviteOnly}"
+      Instance__ImageUploads: "${IMAGE_UPLOADS:-Everyone}"
       ReverseProxy__TrustForwardedHeaders: "${BEHIND_REVERSE_PROXY:-false}"
       ReverseProxy__KnownNetworks: "${PROXY_NETWORKS:-}"
       Storage__MaxUploadBytes: "${MAX_UPLOAD_BYTES:-10485760}"

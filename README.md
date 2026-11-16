@@ -150,6 +150,7 @@ As the admin you get a **Server** page (next to Settings) with:
 
 - an overview: version, accounts, games, image storage per game and free disk space;
 - who may create accounts (overrides `REGISTRATION` in `.env` until you set it back);
+- who may upload images (overrides `IMAGE_UPLOADS` the same way);
 - accounts: reset links, new accounts, usernames, unlocking, retiring and deleting;
 - all games, to take one over or **import** one from an export zip (a game moved from another server, or brought
   back from a player's export);
@@ -171,6 +172,7 @@ service's `environment` in `compose.yaml`.
 | What | Where |
 | --- | --- |
 | Who can sign up | `REGISTRATION`: `Open`, `InviteOnly` (default) or `Closed` |
+| Who can upload images | `IMAGE_UPLOADS`: `Everyone` (default) or `GameOwners` (each game's owner and the server's admins; players pick from the images shared with them) |
 | Password reset emails | `SMTP_*`; without them the admin makes reset links on the Server page |
 | Upload limits | `MAX_UPLOAD_BYTES`, `MAX_BYTES_PER_GAME`, `MAX_BYTES_PER_USER`, `MAX_TOTAL_BYTES` |
 | Health check for monitoring | `GET /healthz` (app and database) |
