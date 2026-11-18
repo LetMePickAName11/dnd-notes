@@ -9,71 +9,83 @@ nothing outside your server: no accounts elsewhere, no tracking.
 
 ## 1. Start it
 
-Install [Docker](https://docs.docker.com/get-docker/) (Docker Desktop on Windows and Mac). Then get this folder,
-either with git (easiest to update) or as a zip from the Releases page:
+Install [Docker](https://docs.docker.com/get-docker/) (Docker Desktop on Windows and Mac). On Windows, Docker
+Desktop needs WSL 2: if it complains about WSL, open PowerShell as administrator, run `wsl --install`, restart, and
+start Docker Desktop again.
+
+Then get this folder, either with git (easiest to update) or as a zip from the Releases page (unpack it first):
 
 ```bash
 git clone https://github.com/LetMePickAName11/dnd-notes.git
 cd dnd-notes
 ```
 
-and run from that folder:
+and start it:
 
-```bash
-./start.sh            # Linux, Mac
-.\start.ps1           # Windows PowerShell
-```
+- **Windows:** double-click `start.cmd` (or run `.\start.cmd` in a terminal in this folder)
+- **Linux, Mac:** `./start.sh`
 
-The script checks that Docker is running, creates `.env` with a random database password the first time, downloads
-and starts everything, and tells you the address once it's up. Run the same command after a restart of the machine
-if the app isn't running (it normally restarts by itself with Docker).
+The first time, it asks **who will use the server**:
 
-Open http://localhost:8080 and **create your account first**: the first account becomes the server's admin. Sign-up
-asks for the setup code the script printed (it's also `ADMIN_SETUP_TOKEN` in `.env`), so nobody else can claim the
-server before you. By default the app only answers on this machine anyway (`BIND_ADDRESS=127.0.0.1`).
+1. **Only this computer**, to try it out. Nobody else can reach it, so invite links won't work for others yet.
+2. **Your home network** (same Wi-Fi), without HTTPS.
+3. **Your group over the internet** with a free DuckDNS name (HTTPS).
+4. **Your group over the internet** with your own domain (HTTPS).
+
+Starting with 1 is fine: run `setup.cmd` (or `./setup.sh`) later to go online, then start again. For 3 and 4, read
+[Make it reachable for your group](#2-make-it-reachable-for-your-group) first.
+
+The script then creates `.env` with a random database password, downloads and starts everything, and ends by
+saying where the app is and who can reach it. Docker restarts it by itself after the machine restarts; if it
+isn't running, start it again the same way.
+
+Open the address it shows and **create your account first**: the first account becomes the server's admin. The
+start page asks for the setup code the script printed (it's also `ADMIN_SETUP_TOKEN` in `.env`), so nobody else
+can claim the server before you.
 
 As the admin you create the games (My games, New game). Invite your group from a game's settings. If someone else
 runs the game, invite them and make them its owner under Players; you can stay in as a player or leave.
 
-Other commands: `update`, `backup`, `logs`, `stop` and `admin` (below), e.g. `./start.sh logs`.
+### Everything you can run
+
+Each task has its own file in this folder. On Windows double-click the `.cmd` file (or run it in a terminal, e.g.
+`.\backup.cmd`); on Linux and Mac run the `.sh` file (e.g. `./backup.sh`).
+
+| File | What it does |
+| --- | --- |
+| `start` | Starts the server (the first time: asks who will use it) |
+| `setup` | Asks again who will use the server, e.g. to go from "only this computer" to online |
+| `update` | Backs up, downloads the newest version and restarts |
+| `backup` | Copies the database and uploads into `backups/<date>` |
+| `logs` | Shows what the app is doing (Ctrl+C stops showing; the app keeps running) |
+| `stop` | Stops everything; your data stays |
+| `admin` | Maintenance from the command line, see [Locked out](#locked-out-or-the-admin-forgot-their-password) |
+
+Windows: the `.cmd` files run `start.ps1` for you, so PowerShell's "running scripts is disabled on this system"
+doesn't get in the way. You never need to change that setting.
 
 ## 2. Make it reachable for your group
 
 The app shouldn't be on the internet without HTTPS: logins and passwords would travel unencrypted. Caddy (included,
-optional) handles HTTPS and renews its Let's Encrypt certificate automatically. You need:
+optional) handles HTTPS and renews its Let's Encrypt certificate automatically. `setup` asks for the domain (or the
+DuckDNS name and token) and fills in `.env`; what you do yourself is getting a name and opening the ports. You need:
 
 1. **A domain name** pointing at your public IP address, e.g. `notes.example.com`.
    Let's Encrypt doesn't issue certificates for bare IP addresses. If your home IP changes now and then, use
    dynamic DNS (many routers have it built in, or your DNS provider may offer an updater).
    **Free option, DuckDNS:** sign in at https://www.duckdns.org, add a name (e.g. `mygroup` gives
-   `mygroup.duckdns.org`), and copy the token shown at the top of the page. Put both in `.env` and add `duckdns`
-   to `COMPOSE_PROFILES`; a small container then keeps the name pointing at your IP:
-
-   ```ini
-   DOMAIN=mygroup.duckdns.org
-   COMPOSE_PROFILES=https,duckdns
-   PUBLIC_URL=https://mygroup.duckdns.org
-   DUCKDNS_SUBDOMAIN=mygroup
-   DUCKDNS_TOKEN=<the token from the DuckDNS page>
-   ```
-
+   `mygroup.duckdns.org`), and copy the token shown at the top of the page. `setup` asks for both; a small container
+   then keeps the name pointing at your IP.
    The token lets anyone point your name elsewhere: keep it in `.env` only. If it leaks, make a new one on the
-   DuckDNS page.
+   DuckDNS page and run `setup` again.
 2. **Port forwarding** on the router: TCP 80 and TCP+UDP 443 to the machine running Docker.
    Port 80 is needed for getting the certificate and for redirecting to HTTPS.
    Don't forward 8080 or 5432.
 3. **The firewall** on that machine must allow 80 and 443 (Windows asks the first time Docker opens them).
-4. **These settings in `.env`:**
+4. **`setup`** with answer 3 (DuckDNS) or 4 (your own domain). It fills in `DOMAIN`, `COMPOSE_PROFILES`,
+   `PUBLIC_URL`, `BEHIND_REVERSE_PROXY` and `BIND_ADDRESS` in `.env`.
 
-   ```ini
-   DOMAIN=notes.example.com
-   COMPOSE_PROFILES=https
-   PUBLIC_URL=https://notes.example.com
-   BEHIND_REVERSE_PROXY=true
-   BIND_ADDRESS=127.0.0.1
-   ```
-
-Then `./start.sh` (or `docker compose up -d`). The first start can take a minute while Caddy gets the certificate;
+Then `start` again. It checks whether the address answers and says so. The first start can take a minute while Caddy gets the certificate;
 `docker compose logs caddy` shows how it's going. Open `https://notes.example.com` from a phone on mobile data
 (not your Wi-Fi) to check that it works from outside.
 
@@ -81,14 +93,15 @@ Then `./start.sh` (or `docker compose up -d`). The first start can take a minute
 router shows with what a "what is my IP" site says. If they differ, ports can't be forwarded to you; ask the
 provider for a public IPv4 address, or run it on a small VPS instead.
 
+**Only your home network**: `setup` answer 2 makes it reachable at `http://<this computer's IP>:8080` for
+everyone on your Wi-Fi, without HTTPS. Fine for playing around one table; not for the internet.
+
 **Without opening ports**: run it on `BIND_ADDRESS=0.0.0.0` inside a VPN that every player joins (e.g. WireGuard).
 That's the most private option, but every player has to set up the VPN.
 
 ## Updating
 
-```bash
-./start.sh update     # Windows: .\start.ps1 update
-```
+Run `update` (`update.cmd` on Windows, `./update.sh` on Linux and Mac).
 
 This makes a backup, downloads the newest release and restarts. If you got this folder with git, it also updates
 these scripts (`git pull`). Database changes are applied automatically when the app starts.
@@ -98,15 +111,15 @@ after you change that number. The Releases page lists what changed in each versi
 
 ## Backups
 
-Two things hold all data: the database and the uploaded images. `./start.sh backup` (or `.\start.ps1 backup`)
+Two things hold all data: the database and the uploaded images. `backup` (`backup.cmd`, `./backup.sh`)
 copies both into `backups/<date>` and keeps the newest 14 (`KEEP_BACKUPS` in `.env`).
 
 **Every night, automatically**: let the machine's scheduler run it.
 
 - Linux, Mac: `crontab -e` and add a line like
-  `30 4 * * * cd /path/to/dnd-notes && ./start.sh backup >> backups/backup.log 2>&1`
-- Windows: in Task Scheduler, create a daily task with program `powershell`, arguments
-  `-ExecutionPolicy Bypass -File C:\path\to\dnd-notes\start.ps1 backup`, and "Start in" set to that folder.
+  `30 4 * * * cd /path/to/dnd-notes && ./backup.sh >> backups/backup.log 2>&1`
+- Windows: in Task Scheduler, create a daily task with program `C:\path\to\dnd-notes\backup.cmd` and "Start in"
+  set to that folder. (Tasks made earlier that run `start.ps1 backup` keep working.)
 
 Backups on the same disk don't help if that disk fails: copy the `backups` folder elsewhere now and then (a USB
 drive, another computer, a cloud folder you trust).
@@ -136,19 +149,21 @@ Without email, password resets go through the admin (Server, Accounts). If the a
 the command line on the server:
 
 ```bash
-./start.sh admin list                   # accounts, and who's admin or locked out
-./start.sh admin reset-link <username>  # prints a reset link to open in a browser (works once, for a day)
-./start.sh admin unlock <username>      # lift a lockout after too many wrong passwords
-./start.sh admin promote <username>     # make someone else an admin too
+./admin.sh list                   # accounts, and who's admin or locked out
+./admin.sh reset-link <username>  # prints a reset link to open in a browser (works once, for a day)
+./admin.sh unlock <username>      # lift a lockout after too many wrong passwords
+./admin.sh promote <username>     # make someone else an admin too
 ```
 
-On Windows use `.\start.ps1 admin ...`; without the scripts, `docker compose exec app dotnet DndNotes.Api.dll admin ...`.
+On Windows run `.\admin.cmd list` and so on in a terminal in this folder; without the scripts,
+`docker compose exec app dotnet DndNotes.Api.dll admin ...`.
 
 ## The Server page
 
 As the admin you get a **Server** page (next to Settings) with:
 
-- an overview: version, accounts, games, image storage per game and free disk space;
+- an overview: version, accounts, games, image storage per game and free disk space, and who can reach the
+  server (with a warning when you're not using the address players get);
 - who may create accounts (overrides `REGISTRATION` in `.env` until you set it back);
 - who may upload images (overrides `IMAGE_UPLOADS` the same way);
 - accounts: reset links, new accounts, usernames, unlocking, retiring and deleting;
@@ -159,13 +174,14 @@ As the admin you get a **Server** page (next to Settings) with:
 
 ## Logs
 
-`./start.sh logs` (or `docker compose logs -f app`) shows what the app is doing; `docker compose logs caddy` shows
+`logs` (`logs.cmd`, `./logs.sh`, or `docker compose logs -f app`) shows what the app is doing; `docker compose logs caddy` shows
 the HTTPS side.
 
 ## Settings
 
-All in `.env`; see `.env.example` for what each one does. After changing it, run `./start.sh` (or `docker compose up -d`) again
-to apply it.
+All in `.env`, in four groups: basics, who can reach the server (filled in by `setup`), email, and advanced
+settings you can usually leave alone. `.env.example` explains each one. After editing, run `start` again to apply it.
+Notepad works, but an editor that colours `.env` files (e.g. VS Code) makes it easier to read.
 Less common settings (external login through Keycloak/Authentik, rate limits) can be added to the `app`
 service's `environment` in `compose.yaml`.
 
@@ -174,8 +190,9 @@ service's `environment` in `compose.yaml`.
 | Who can sign up | `REGISTRATION`: `Open`, `InviteOnly` (default) or `Closed` |
 | Who can upload images | `IMAGE_UPLOADS`: `Everyone` (default) or `GameOwners` (each game's owner and the server's admins; players pick from the images shared with them) |
 | Password reset emails | `SMTP_*`; without them the admin makes reset links on the Server page |
-| Upload limits | `MAX_UPLOAD_BYTES`, `MAX_BYTES_PER_GAME`, `MAX_BYTES_PER_USER`, `MAX_TOTAL_BYTES` |
+| Image sizes | `MAX_IMAGE_SIDE`: images are stored at most this many pixels wide or tall (default 8192); browsers shrink bigger ones before uploading. Raising it, raise `MEMORY_LIMIT` too. `MAX_UPLOAD_BYTES`: largest file per upload (default 10 MB, at most 50 MB) |
+| Image storage | `MAX_BYTES_PER_GAME`, `MAX_BYTES_PER_USER`, `MAX_TOTAL_BYTES`, counted after conversion to WebP. The server's admins only count against the total |
 | Health check for monitoring | `GET /healthz` (app and database) |
 
 If you use your own reverse proxy instead of Caddy (nginx, Traefik), forward to `127.0.0.1:8080`, set
-`BEHIND_REVERSE_PROXY=true`, and allow request bodies of at least the upload limit (nginx: `client_max_body_size 10m;`).
+`BEHIND_REVERSE_PROXY=true`, and allow request bodies of at least the upload limit (nginx: `client_max_body_size 11m;`).

@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
-# One command to run your own server. Usage:
-#   ./start.sh            first run and every start: creates .env if needed, starts, waits until it's up
-#   ./start.sh update     back up, download the newest version, then restart
-#   ./start.sh backup     copy the database and uploads into ./backups/<date>, keeping the newest 14
-#   ./start.sh logs       follow the app's log
-#   ./start.sh stop       stop everything (your data stays)
-#   ./start.sh admin ...  maintenance, e.g. "./start.sh admin reset-link <username>" (see "./start.sh admin help")
+# Runs your own server. Each task has its own file next to this one:
+#   ./start.sh       first run and every start: asks a few questions the first time, starts, waits until it's up
+#   ./setup.sh       asks the questions again, e.g. to go from "only this computer" to online
+#   ./update.sh      back up, download the newest version, then restart
+#   ./backup.sh      copy the database and uploads into ./backups/<date>, keeping the newest 14
+#   ./logs.sh        follow the app's log
+#   ./stop.sh        stop everything (your data stays)
+#   ./admin.sh ...   maintenance, e.g. "./admin.sh reset-link <username>" (see "./admin.sh help")
+# They all run this file with the task's name, e.g. "./start.sh update" is the same as "./update.sh".
 set -euo pipefail
+NEW_ENV=0
 cd "$(dirname "$0")"
 # .env holds the database password and backups hold everything: only this user may read what's created here
 umask 077
@@ -16,19 +19,135 @@ fail() { printf '\nError: %s\n' "$*" >&2; exit 1; }
 
 command -v docker >/dev/null 2>&1 || fail "Docker isn't installed. Get it from https://docs.docker.com/get-docker/ and run this again."
 docker compose version >/dev/null 2>&1 || fail "'docker compose' isn't available. Install Docker Compose v2 (it comes with Docker Desktop)."
-docker info >/dev/null 2>&1 || fail "Docker isn't running. Start Docker (Docker Desktop on Windows/Mac) and run this again."
+docker info >/dev/null 2>&1 || fail "Docker isn't running. Start Docker (Docker Desktop on Windows/Mac) and run this again. On Windows, Docker Desktop needs WSL 2: if it complains about WSL, run 'wsl --install' in an administrator terminal, restart, and start Docker Desktop again (https://docs.docker.com/desktop/setup/install/windows-install/)."
 
-env_value() { grep -E "^$1=" .env 2>/dev/null | tail -n1 | cut -d= -f2- || true; }
+# Random letters and digits. "|| true": head closing the pipe early is expected, not an error (pipefail)
+random_string() { LC_ALL=C tr -dc "$1" </dev/urandom 2>/dev/null | head -c "$2" || true; }
+
+env_value() { grep -E "^$1=" .env 2>/dev/null | tail -n1 | cut -d= -f2- | tr -d '\r' || true; }
+
+# Sets KEY=value in .env: replaces the setting (or a commented-out "#KEY=" line), or adds it at the end
+set_env() {
+  local key="$1" value="$2"
+  if grep -qE "^#?${key}=" .env; then
+    awk -v key="$key" -v value="$value" '
+      !done && $0 ~ "^#?" key "=" { print key "=" value; done = 1; next }
+      $0 ~ "^" key "=" { next }
+      { print }
+    ' .env > .env.tmp && cat .env.tmp > .env && rm -f .env.tmp
+  else
+    printf '%s=%s\n' "$key" "$value" >> .env
+  fi
+}
+
+# Asks a question with a default (Enter keeps it); the answer is in $REPLY
+ask() {
+  local question="$1" default="${2:-}"
+  if [ -n "$default" ]; then read -r -p "$question [$default]: " REPLY; else read -r -p "$question: " REPLY; fi
+  REPLY="${REPLY:-$default}"
+}
+
+# This machine's address on the home network, for "home network" setups (empty if not found)
+lan_address() {
+  { hostname -I 2>/dev/null | awk '{print $1}'; ipconfig getifaddr en0 2>/dev/null; ipconfig getifaddr en1 2>/dev/null; } | grep -m1 -E '^[0-9.]+$' || true
+}
+
+# The questions: who should reach the server, and how. Writes the answers to .env.
+setup() {
+  ensure_env
+  [ -t 0 ] || fail "Setup asks questions; run it in a terminal (./setup.sh)."
+  local port; port="$(env_value PORT)"; port="${port:-8080}"
+  say "Who will use this server?
+  1) Only this computer, to try it out (others can't reach it)
+  2) People on your home network (same Wi-Fi), without HTTPS
+  3) Your group over the internet, with a free DuckDNS name (HTTPS)
+  4) Your group over the internet, with your own domain name (HTTPS)"
+  ask "Choose 1-4" "$(current_mode)"
+  case "$REPLY" in
+    1)
+      set_env BIND_ADDRESS 127.0.0.1; set_env DOMAIN ""; set_env COMPOSE_PROFILES ""
+      set_env PUBLIC_URL "http://localhost:${port}"; set_env BEHIND_REVERSE_PROXY false
+      ;;
+    2)
+      ask "This computer's address on your network" "$(lan_address)"
+      [ -n "$REPLY" ] || fail "Without this computer's address, players can't be sent links. Find it in your network settings and run ./setup.sh again."
+      set_env BIND_ADDRESS 0.0.0.0; set_env DOMAIN ""; set_env COMPOSE_PROFILES ""
+      set_env PUBLIC_URL "http://${REPLY}:${port}"; set_env BEHIND_REVERSE_PROXY false
+      say "Tip: give this computer a fixed address in your router, so the links keep working."
+      ;;
+    3)
+      say "Make a name at https://www.duckdns.org first (sign in, add a subdomain). Its page shows your token."
+      local current; current="$(env_value DUCKDNS_SUBDOMAIN)"
+      ask "Your DuckDNS name, without .duckdns.org" "$current"
+      local name="${REPLY%.duckdns.org}"
+      [ -n "$name" ] || fail "A DuckDNS name is needed for this choice."
+      ask "Your DuckDNS token (Enter keeps the current one)" ""
+      [ -n "$REPLY" ] && set_env DUCKDNS_TOKEN "$REPLY"
+      [ -n "$(env_value DUCKDNS_TOKEN)" ] || fail "The DuckDNS token is needed: it lets this server keep the name pointing at your home."
+      set_env DUCKDNS_SUBDOMAIN "$name"; set_env DOMAIN "${name}.duckdns.org"; set_env COMPOSE_PROFILES "https,duckdns"
+      set_env PUBLIC_URL "https://${name}.duckdns.org"; set_env BEHIND_REVERSE_PROXY true; set_env BIND_ADDRESS 127.0.0.1
+      say_ports
+      ;;
+    4)
+      ask "Your domain, e.g. notes.example.com (it must point at your home's public IP)" "$(env_value DOMAIN)"
+      local domain="${REPLY#https://}"; domain="${domain%/}"
+      [ -n "$domain" ] || fail "A domain is needed for this choice."
+      set_env DOMAIN "$domain"; set_env COMPOSE_PROFILES "https"; set_env DUCKDNS_SUBDOMAIN ""
+      set_env PUBLIC_URL "https://${domain}"; set_env BEHIND_REVERSE_PROXY true; set_env BIND_ADDRESS 127.0.0.1
+      say_ports
+      ;;
+    *) fail "Choose 1, 2, 3 or 4." ;;
+  esac
+  if [ "${1:-}" != from-start ]; then say "Saved in .env. Start the server (or restart it, if it's running) with ./start.sh"; fi
+}
+
+say_ports() {
+  say "Your router must forward ports 80 and 443 to this computer, and your internet connection needs its own public
+IP address (not shared, \"CGNAT\"). See README.md, \"Make it reachable for your group\"."
+}
+
+# Which setup answer matches .env now (the default when asking again)
+current_mode() {
+  if [ -n "$(env_value DUCKDNS_SUBDOMAIN)" ] && [ -n "$(env_value DOMAIN)" ]; then echo 3
+  elif [ -n "$(env_value DOMAIN)" ]; then echo 4
+  elif [ "$(env_value BIND_ADDRESS)" = "0.0.0.0" ]; then echo 2
+  else echo 1
+  fi
+}
+
+# Who can reach the server, in one line, after it started
+say_reachable() {
+  local public="$1" port="$2"
+  case "$(current_mode)" in
+    1) say "Running for this computer only: open ${public}
+Players can't reach it yet, and invite links won't work for them. To change that, run ./setup.sh" ;;
+    2) say "Running on your home network: players on the same network open ${public}
+(This computer can also use http://localhost:${port})" ;;
+    *)
+      if curl -fsS --max-time 10 "${public}/healthz" >/dev/null 2>&1; then
+        say "Running online at ${public}"
+      else
+        say "Running, and set up for ${public}, but that address didn't answer from here yet.
+The first start can take a minute while the HTTPS certificate is made. If it stays this way, check the port
+forwarding (README.md). Some routers can't reach their own public address from inside: try a phone on mobile data.
+This computer can always use http://localhost:${port}"
+      fi
+      ;;
+  esac
+}
 
 ensure_env() {
   if [ ! -f .env ]; then
     cp .env.example .env
     say "Created .env from .env.example."
+    NEW_ENV=1
   fi
+  # Line endings from Windows editors would end up inside the values
+  if grep -q $'\r' .env; then sed -i.bak 's/\r$//' .env && rm -f .env.bak; fi
   chmod 600 .env
   if [ -z "$(env_value POSTGRES_PASSWORD)" ]; then
     local password
-    password="$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 40)"
+    password="$(random_string 'A-Za-z0-9' 40)"
     if grep -qE '^POSTGRES_PASSWORD=' .env; then
       sed -i.bak "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=${password}/" .env && rm -f .env.bak
     else
@@ -37,10 +156,10 @@ ensure_env() {
     say "Generated a database password in .env. Keep that file safe; it isn't needed anywhere else."
   fi
   if ! grep -qE '^ADMIN_SETUP_TOKEN=' .env; then
-    printf '\nADMIN_SETUP_TOKEN=%s\n' "$(LC_ALL=C tr -dc 'a-z0-9' </dev/urandom | head -c 12)" >> .env
+    printf '\nADMIN_SETUP_TOKEN=%s\n' "$(random_string 'a-z0-9' 12)" >> .env
   elif [ -z "$(env_value ADMIN_SETUP_TOKEN)" ]; then
     local token
-    token="$(LC_ALL=C tr -dc 'a-z0-9' </dev/urandom | head -c 12)"
+    token="$(random_string 'a-z0-9' 12)"
     sed -i.bak "s/^ADMIN_SETUP_TOKEN=.*/ADMIN_SETUP_TOKEN=${token}/" .env && rm -f .env.bak
   fi
   add_missing_settings
@@ -76,7 +195,7 @@ wait_until_up() {
   for _ in $(seq 1 90); do
     if curl -fsS "${url}/healthz" >/dev/null 2>&1; then
       local public; public="$(env_value PUBLIC_URL)"
-      say "Running. Open ${public:-$url}"
+      say_reachable "${public:-$url}" "$port"
       if curl -fsS "${url}/api/auth/options" 2>/dev/null | grep -q '"isFirstAccount":true'; then
         say "Create your account first: it becomes the server's admin. Sign-up asks for this setup code: $(env_value ADMIN_SETUP_TOKEN)"
       fi
@@ -84,7 +203,7 @@ wait_until_up() {
     fi
     printf '.'; sleep 2
   done
-  fail "The app didn't come up within 3 minutes. See what happened with: ./start.sh logs"
+  fail "The app didn't come up within 3 minutes. See what happened with: ./logs.sh"
 }
 
 backup() {
@@ -103,6 +222,8 @@ backup() {
 case "${1:-start}" in
   start)
     ensure_env
+    # The very first start asks the setup questions (not when run by a scheduler, without a terminal)
+    if [ "${NEW_ENV:-0}" = 1 ] && [ -t 0 ]; then setup from-start; fi
     docker compose up -d --build
     wait_until_up
     ;;
@@ -117,9 +238,10 @@ case "${1:-start}" in
     docker image prune -f >/dev/null
     wait_until_up
     ;;
+  setup) setup ;;
   backup) backup ;;
   logs) docker compose logs -f app ;;
   stop) docker compose stop; say "Stopped. Start again with ./start.sh" ;;
   admin) shift; docker compose exec app dotnet DndNotes.Api.dll admin "$@" ;;
-  *) sed -n '2,8p' "$0"; exit 1 ;;
+  *) sed -n '2,10p' "$0"; exit 1 ;;
 esac

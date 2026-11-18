@@ -6,11 +6,12 @@
 	@static not path /api/*
 	encode @static zstd gzip
 
-	# Turn away oversized requests before they reach the app (it allows 10 MB images by default).
+	# Turn away oversized requests before they reach the app. 51MB: the most the app ever accepts for one image
+	# (50 MB) plus room for the form around it; MAX_UPLOAD_BYTES in .env sets the real, usually lower, limit.
 	# Importing a whole game (admin only) is the exception.
 	@notImport not path /api/admin/games/import
 	request_body @notImport {
-		max_size 12MB
+		max_size 51MB
 	}
 
 	header {

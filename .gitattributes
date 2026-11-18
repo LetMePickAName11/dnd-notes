@@ -1,0 +1,4 @@
+# Windows batch files need Windows line endings
+*.cmd text eol=crlf
+# Shell scripts must keep Unix ones
+*.sh text eol=lf

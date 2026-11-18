@@ -1,4 +1,4 @@
-# Self-hosting: run ./start.sh (Linux, Mac) or .\start.ps1 (Windows). See README.md.
+# Self-hosting: run ./start.sh (Linux, Mac) or start.cmd (Windows). See README.md.
 # By hand: copy .env.example to .env, fill it in, then `docker compose up -d`.
 # Without HTTPS the app is on http://localhost:8080, from this machine only (see BIND_ADDRESS).
 # With COMPOSE_PROFILES=https and DOMAIN set, Caddy serves it on https://DOMAIN.
@@ -24,6 +24,7 @@ services:
       ReverseProxy__TrustForwardedHeaders: "${BEHIND_REVERSE_PROXY:-false}"
       ReverseProxy__KnownNetworks: "${PROXY_NETWORKS:-}"
       Storage__MaxUploadBytes: "${MAX_UPLOAD_BYTES:-10485760}"
+      Storage__MaxImageSide: "${MAX_IMAGE_SIDE:-8192}"
       Storage__MaxBytesPerGame: "${MAX_BYTES_PER_GAME:-209715200}"
       Storage__MaxBytesPerUser: "${MAX_BYTES_PER_USER:-1073741824}"
       Storage__MaxTotalBytes: "${MAX_TOTAL_BYTES:-10737418240}"
