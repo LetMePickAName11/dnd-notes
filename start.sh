@@ -8,6 +8,7 @@
 #   ./stop.sh        stop everything (your data stays)
 #   ./admin.sh ...   maintenance, e.g. "./admin.sh reset-link <username>" (see "./admin.sh help")
 # They all run this file with the task's name, e.g. "./start.sh update" is the same as "./update.sh".
+# update also brings these files up to date (with git, or by downloading the release), then asks about new settings.
 set -euo pipefail
 NEW_ENV=0
 cd "$(dirname "$0")"
@@ -165,26 +166,81 @@ ensure_env() {
   add_missing_settings
 }
 
-# A newer version can bring new settings in .env.example. Ones missing from .env (set or commented out) are
-# copied to its end with their comments and defaults; nothing already in .env is changed.
+# A newer version can bring new settings in .env.example. Ones missing from .env are added to its end with their
+# explanation. In a terminal it asks for each one (Enter keeps the default); otherwise the defaults are used.
+# Nothing already in .env is changed.
 add_missing_settings() {
-  local added names
-  added="$(awk '
-    { sub(/\r$/, "") }
-    NR == FNR { if (match($0, /^#?[A-Z_][A-Z0-9_]*=/)) { k = substr($0, 1, RLENGTH - 1); sub(/^#/, "", k); have[k] = 1 } next }
-    match($0, /^#?[A-Z_][A-Z0-9_]*=/) {
-      k = substr($0, 1, RLENGTH - 1); sub(/^#/, "", k)
-      if (!(k in have)) { printf "%s%s\n", comments, $0; have[k] = 1 }
-      comments = ""; next
-    }
-    /^#/ { comments = comments $0 "\n"; next }
-    { comments = "" }
-  ' .env .env.example)"
-  if [ -n "$added" ]; then
-    printf '\n# --- Added from .env.example by a newer version ---\n%s\n' "$added" >> .env
-    names="$(printf '%s\n' "$added" | grep -oE '^#?[A-Z_][A-Z0-9_]*=' | tr -d '#=' | paste -sd, - | sed 's/,/, /g')"
-    say "Added new settings to the end of .env with their defaults: $names"
+  local have comments="" line name value added=""
+  have="$(grep -oE '^#?[A-Z_][A-Z0-9_]*=' .env | tr -d '#=')"
+  while IFS= read -r line <&3 || [ -n "$line" ]; do
+    line="${line%$'\r'}"
+    if [[ "$line" =~ ^#?([A-Z_][A-Z0-9_]*)= ]]; then
+      name="${BASH_REMATCH[1]}"
+      if ! grep -qx "$name" <<<"$have"; then
+        value="${line#*=}"
+        if [[ "$line" != \#* ]] && [ -t 0 ]; then
+          [ -n "$added" ] || say "This version adds settings to .env:"
+          printf '\n  %s = %s\n' "$name" "${value:-(empty)}"
+          [ -z "$comments" ] || printf '%s' "$comments" | sed 's/^# \{0,1\}/  /'
+          read -r -p "  Press Enter to keep ${value:-it empty}, or type another value: " REPLY
+          [ -z "$REPLY" ] || value="$REPLY"
+          line="${name}=${value}"
+        fi
+        [ -n "$added" ] || printf '\n# --- Added by a newer version ---\n' >> .env
+        printf '%s%s\n' "$comments" "$line" >> .env
+        added="${added:+$added, }$name"
+        have="$have"$'\n'"$name"
+      fi
+      comments=""
+    elif [[ "$line" == \#* ]]; then
+      comments="$comments$line"$'\n'
+    else
+      comments=""
+    fi
+  done 3< .env.example
+  if [ -n "$added" ] && [ ! -t 0 ]; then
+    say "Added new settings to the end of .env with their defaults: $added"
   fi
+}
+
+# Where the files for hosts are published (the release zips this folder came from)
+HOST_REPO="LetMePickAName11/dnd-notes"
+
+# Brings this folder's files (scripts, compose.yaml, Caddyfile, .env.example, README) up to date: with git if it's a
+# git clone, otherwise by downloading the release (VERSION in .env, or the newest). .env and backups/ aren't touched.
+# Prints "changed" when something changed, so the caller can start the new scripts.
+refresh_files() {
+  if [ -d .git ]; then
+    local before; before="$(git rev-parse HEAD 2>/dev/null || true)"
+    git pull --ff-only >&2 || { echo "Couldn't update this folder with git; the app is still updated." >&2; return 0; }
+    [ "$(git rev-parse HEAD 2>/dev/null || true)" = "$before" ] || echo changed
+    return 0
+  fi
+  local tag version; version="$(env_value VERSION)"
+  if [ -n "$version" ]; then
+    tag="v${version#v}"
+  else
+    tag="$(curl -fsSL --max-time 20 "https://api.github.com/repos/${HOST_REPO}/releases/latest" 2>/dev/null \
+      | grep -m1 '"tag_name"' | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/' || true)"
+  fi
+  if [ -z "$tag" ]; then
+    echo "Couldn't check for newer scripts (no internet, or GitHub didn't answer); the app is still updated." >&2
+    return 0
+  fi
+  if [ "$(cat .files-version 2>/dev/null || true)" = "$tag" ]; then return 0; fi
+  local temporary; temporary="$(mktemp -d)"
+  if curl -fsSL --max-time 120 "https://github.com/${HOST_REPO}/archive/refs/tags/${tag}.tar.gz" \
+      | tar -xz -C "$temporary" --strip-components=1 2>/dev/null && [ -f "$temporary/start.sh" ]; then
+    rm -f "$temporary/.env" && rm -rf "$temporary/backups"
+    cp -Rf "$temporary"/. ./
+    chmod +x ./*.sh 2>/dev/null || true
+    printf '%s\n' "$tag" > .files-version
+    echo "Updated this folder's scripts and settings files to ${tag}." >&2
+    echo changed
+  else
+    echo "Couldn't download the files of ${tag}; the app is still updated." >&2
+  fi
+  rm -rf "$temporary"
 }
 
 wait_until_up() {
@@ -229,8 +285,13 @@ case "${1:-start}" in
     ;;
   update)
     ensure_env
-    if docker compose ps --status running --services 2>/dev/null | grep -qx db; then backup; fi
-    if [ -d .git ]; then git pull --ff-only; fi
+    # The second round ("--refreshed") is the new version of this script, started below after the files changed
+    if [ "${2:-}" != --refreshed ]; then
+      if docker compose ps --status running --services 2>/dev/null | grep -qx db; then backup; fi
+      if [ "$(refresh_files)" = changed ]; then
+        exec bash ./start.sh update --refreshed
+      fi
+    fi
     # --ignore-buildable: skip an app you build yourself (compose.build.yaml); older Compose versions lack it
     docker compose pull --ignore-buildable 2>/dev/null || docker compose pull
     docker compose up -d --build

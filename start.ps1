@@ -8,6 +8,7 @@
 #   admin.cmd ...    maintenance, e.g. ".\admin.cmd reset-link <username>" (see ".\admin.cmd help")
 # They run this script with the task's name and without PowerShell's "running scripts is disabled" check, e.g.
 # powershell -ExecutionPolicy Bypass -File .\start.ps1 backup
+# update also brings these files up to date (with git, or by downloading the release), then asks about new settings.
 param([string]$Command = "start", [Parameter(ValueFromRemainingArguments = $true)][string[]]$Rest = @())
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
@@ -179,18 +180,30 @@ function Ensure-Env {
     Add-MissingSettings
 }
 
-# A newer version can bring new settings in .env.example. Ones missing from .env (set or commented out) are
-# copied to its end with their comments and defaults; nothing already in .env is changed.
+# A newer version can bring new settings in .env.example. Ones missing from .env are added to its end with their
+# explanation. When someone is there to answer, it asks for each one (Enter keeps the default); otherwise the
+# defaults are used. Nothing already in .env is changed.
 function Add-MissingSettings {
     $have = @{}
     foreach ($line in Get-Content .env) { if ($line -cmatch '^#?([A-Z_][A-Z0-9_]*)=') { $have[$Matches[1]] = $true } }
+    $interactive = [Environment]::UserInteractive -and -not [Console]::IsInputRedirected
     $added = @()
     $names = @()
     $comments = @()
     foreach ($line in Get-Content .env.example) {
-        if ($line -cmatch '^#?([A-Z_][A-Z0-9_]*)=') {
+        if ($line -cmatch '^#?([A-Z_][A-Z0-9_]*)=(.*)$') {
             $name = $Matches[1]
+            $value = $Matches[2]
             if (-not $have.ContainsKey($name)) {
+                if ($interactive -and -not $line.StartsWith("#")) {
+                    if ($names.Count -eq 0) { Write-Host "`nThis version adds settings to .env:" }
+                    $shown = if ($value) { $value } else { "(empty)" }
+                    Write-Host "`n  $name = $shown"
+                    foreach ($comment in $comments) { Write-Host ("  " + ($comment -replace '^# ?', '')) }
+                    $keep = if ($value) { $value } else { "it empty" }
+                    $answer = Read-Host "  Press Enter to keep $keep, or type another value"
+                    if ($answer) { $line = "$name=$($answer.Trim())" }
+                }
                 $added += $comments
                 $added += $line
                 $names += $name
@@ -204,9 +217,57 @@ function Add-MissingSettings {
         }
     }
     if ($added.Count -gt 0) {
-        $content = @(Get-Content .env) + "" + "# --- Added from .env.example by a newer version ---" + $added
+        $content = @(Get-Content .env) + "" + "# --- Added by a newer version ---" + $added
         [System.IO.File]::WriteAllLines((Join-Path $PSScriptRoot ".env"), [string[]]$content)
-        Write-Host "Added new settings to the end of .env with their defaults: $($names -join ', ')"
+        if (-not $interactive) { Write-Host "Added new settings to the end of .env with their defaults: $($names -join ', ')" }
+    }
+}
+
+# Where the files for hosts are published (the release zips this folder came from)
+$HostRepo = "LetMePickAName11/dnd-notes"
+
+# Brings this folder's files (scripts, compose.yaml, Caddyfile, .env.example, README) up to date: with git if it's a
+# git clone, otherwise by downloading the release (VERSION in .env, or the newest). .env and backups\ aren't touched.
+# Returns $true when something changed, so the caller can start the new scripts.
+function Update-Files {
+    if (Test-Path .git) {
+        $before = git rev-parse HEAD 2>$null
+        git pull --ff-only | Out-Host
+        if ($LASTEXITCODE -ne 0) { Write-Host "Couldn't update this folder with git; the app is still updated."; return $false }
+        return ((git rev-parse HEAD 2>$null) -ne $before)
+    }
+    # Older Windows PowerShell doesn't offer the TLS version GitHub needs by default
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $version = Get-EnvValue "VERSION"
+    try {
+        if ($version) { $tag = "v" + $version.TrimStart("v") }
+        else { $tag = (Invoke-RestMethod "https://api.github.com/repos/$HostRepo/releases/latest" -TimeoutSec 20).tag_name }
+    } catch { $tag = "" }
+    if (-not $tag) {
+        Write-Host "Couldn't check for newer scripts (no internet, or GitHub didn't answer); the app is still updated."
+        return $false
+    }
+    if ((Test-Path .files-version) -and ((Get-Content .files-version -TotalCount 1) -eq $tag)) { return $false }
+    $temporary = Join-Path ([System.IO.Path]::GetTempPath()) ("dnd-notes-" + [Guid]::NewGuid())
+    try {
+        New-Item -ItemType Directory $temporary | Out-Null
+        $zip = Join-Path $temporary "files.zip"
+        Invoke-WebRequest "https://github.com/$HostRepo/archive/refs/tags/$tag.zip" -OutFile $zip -UseBasicParsing -TimeoutSec 120
+        Expand-Archive $zip -DestinationPath (Join-Path $temporary "files")
+        # The zip holds one folder, e.g. dnd-notes-0.4.3
+        $folder = Get-ChildItem (Join-Path $temporary "files") -Directory | Select-Object -First 1
+        if (-not $folder -or -not (Test-Path (Join-Path $folder.FullName "start.ps1"))) { throw "not the expected files" }
+        Remove-Item (Join-Path $folder.FullName ".env"), (Join-Path $folder.FullName "backups") -Recurse -Force -ErrorAction SilentlyContinue
+        # -Force: also the files starting with a dot (.env.example, .gitignore)
+        Get-ChildItem $folder.FullName -Force | Copy-Item -Destination $PSScriptRoot -Recurse -Force
+        [System.IO.File]::WriteAllLines((Join-Path $PSScriptRoot ".files-version"), [string[]]@($tag))
+        Write-Host "Updated this folder's scripts and settings files to $tag."
+        return $true
+    } catch {
+        Write-Host "Couldn't download the files of $tag; the app is still updated."
+        return $false
+    } finally {
+        Remove-Item $temporary -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 
@@ -254,8 +315,15 @@ switch ($Command) {
     }
     "update" {
         Ensure-Env
-        if ((docker compose ps --status running --services 2>$null) -contains "db") { Backup }
-        if (Test-Path .git) { git pull --ff-only }
+        # The second round ("refreshed") is the new version of this script, started below after the files changed
+        if ($Rest -notcontains "refreshed") {
+            if ((docker compose ps --status running --services 2>$null) -contains "db") { Backup }
+            if (Update-Files) {
+                $shell = (Get-Process -Id $PID).Path
+                & $shell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "start.ps1") update refreshed
+                exit $LASTEXITCODE
+            }
+        }
         # --ignore-buildable: skip an app you build yourself (compose.build.yaml); older Compose versions lack it
         docker compose pull --ignore-buildable 2>$null; if ($LASTEXITCODE -ne 0) { docker compose pull }
         docker compose up -d --build

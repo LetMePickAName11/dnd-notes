@@ -3,3 +3,5 @@
 .env.*
 !.env.example
 backups/
+# Which release the files in this folder came from (written by update when this folder isn't a git clone)
+.files-version

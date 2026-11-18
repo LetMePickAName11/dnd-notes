@@ -103,11 +103,26 @@ That's the most private option, but every player has to set up the VPN.
 
 Run `update` (`update.cmd` on Windows, `./update.sh` on Linux and Mac).
 
-This makes a backup, downloads the newest release and restarts. If you got this folder with git, it also updates
-these scripts (`git pull`). Database changes are applied automatically when the app starts.
+It does everything in one go:
+
+1. makes a backup;
+2. brings the files in this folder up to date: the scripts, `compose.yaml`, `Caddyfile`, `.env.example` and this
+   README. With a git clone that's `git pull`; otherwise it downloads them from the release. `.env` and `backups/`
+   are never touched;
+3. asks about settings the new version adds, showing what each one does; press Enter to keep the default. (Run by
+   a scheduler, without anyone to answer, it uses the defaults and says so.) Nothing already in `.env` changes;
+4. downloads the new version of the app and restarts. Database changes are applied when the app starts.
 
 To stay on one release, set `VERSION` in `.env` (e.g. `VERSION=0.3.0`); `update` then only changes something
 after you change that number. The Releases page lists what changed in each version.
+
+Since `update` replaces `compose.yaml` and `Caddyfile`, don't change those: put your own additions in a
+`compose.override.yaml` next to them, which Docker Compose reads on top of `compose.yaml` and `update` leaves alone.
+
+**Folders from before this way of updating** (version 0.4.2 and older, unpacked from a zip): their `update` only
+updates the app. Once, download the newest release zip, unpack it, copy `.env` (and `backups/`) from the old folder
+into it and run `update` there. Your games aren't in the folder: they're in Docker, and the new folder uses the
+same ones. From then on `update` keeps the folder up to date by itself.
 
 ## Backups
 
