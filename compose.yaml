@@ -11,6 +11,8 @@ services:
     # VERSION in .env pins a release (e.g. 0.3.0); without it you get the newest one on every update
     image: ghcr.io/letmepickaname11/dnd-notes:${VERSION:-latest}
     restart: unless-stopped
+    # Nothing in the container can give itself more rights than it started with (e.g. through su)
+    security_opt: [no-new-privileges:true]
     ports:
       # 127.0.0.1: only this machine (and Caddy) can reach it. 0.0.0.0: the whole network, without HTTPS.
       - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-8080}:8080"
@@ -53,6 +55,8 @@ services:
   db:
     image: postgres:17-alpine
     restart: unless-stopped
+    # Nothing in the container can give itself more rights than it started with (e.g. through su)
+    security_opt: [no-new-privileges:true]
     environment:
       POSTGRES_DB: dndnotes
       POSTGRES_USER: dndnotes
@@ -70,6 +74,8 @@ services:
     image: caddy:2-alpine
     profiles: [https]
     restart: unless-stopped
+    # Nothing in the container can give itself more rights than it started with (e.g. through su)
+    security_opt: [no-new-privileges:true]
     environment:
       # Not "${DOMAIN:?...}": Compose checks that for every service, even ones whose profile is off, so a fresh
       # setup without HTTPS would fail. Caddy checks it itself instead (command below).
@@ -101,6 +107,8 @@ services:
     image: alpine:3
     profiles: [duckdns]
     restart: unless-stopped
+    # Nothing in the container can give itself more rights than it started with (e.g. through su)
+    security_opt: [no-new-privileges:true]
     environment:
       DUCKDNS_SUBDOMAIN: "${DUCKDNS_SUBDOMAIN:-}"
       DUCKDNS_TOKEN: "${DUCKDNS_TOKEN:-}"

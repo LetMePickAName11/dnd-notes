@@ -1,5 +1,6 @@
 # Runs your own server on Windows. Use the .cmd files next to this one (double-click them, or run e.g. .\start.cmd):
-#   start.cmd        first run and every start: asks a few questions the first time, starts, waits until it's up
+#   start.cmd        first run and every start: asks a few questions the first time, updates to the newest version
+#                    when there is one (AUTO_UPDATE in .env), starts, waits until it's up
 #   setup.cmd        asks the questions again, e.g. to go from "only this computer" to online
 #   update.cmd       back up, download the newest version, then restart
 #   backup.cmd       copy the database and uploads into .\backups\<date>, keeping the newest 14
@@ -229,6 +230,43 @@ $HostRepo = "LetMePickAName11/dnd-notes"
 # Brings this folder's files (scripts, compose.yaml, Caddyfile, .env.example, README) up to date: with git if it's a
 # git clone, otherwise by downloading the release (VERSION in .env, or the newest). .env and backups\ aren't touched.
 # Returns $true when something changed, so the caller can start the new scripts.
+# The newest release, e.g. v0.6.0; empty without internet (or when GitHub doesn't answer)
+function Get-LatestReleaseTag {
+    # Older Windows PowerShell doesn't offer the TLS version GitHub needs by default
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    try { return [string](Invoke-RestMethod "https://api.github.com/repos/$HostRepo/releases/latest" -TimeoutSec 20).tag_name }
+    catch { return "" }
+}
+
+# Whether start updates by itself: unless AUTO_UPDATE=false, or VERSION pins a release
+function Test-WantsAutoUpdate {
+    $auto = (Get-EnvValue "AUTO_UPDATE").ToLowerInvariant()
+    return ($auto -ne "false" -and $auto -ne "no" -and -not (Get-EnvValue "VERSION"))
+}
+
+# Which release runs here, written after each start or update (compared with the newest on start)
+function Save-AppVersion($tag = "") {
+    if (-not $tag) { $tag = Get-LatestReleaseTag }
+    if ($tag) { [System.IO.File]::WriteAllLines((Join-Path $PSScriptRoot ".app-version"), [string[]]@($tag)) }
+}
+
+function Get-AppVersion {
+    if (Test-Path .app-version) { return [string](Get-Content .app-version -TotalCount 1) }
+    return ""
+}
+
+# Starts the database for a backup (after a reboot it may not run yet) and waits until it answers
+function Start-DbForBackup {
+    docker compose up -d db *> $null
+    if ($LASTEXITCODE -ne 0) { return $false }
+    for ($i = 0; $i -lt 30; $i++) {
+        docker compose exec -T db pg_isready -U dndnotes -d dndnotes *> $null
+        if ($LASTEXITCODE -eq 0) { return $true }
+        Start-Sleep -Seconds 2
+    }
+    return $false
+}
+
 function Update-Files {
     if (Test-Path .git) {
         $before = git rev-parse HEAD 2>$null
@@ -241,7 +279,7 @@ function Update-Files {
     $version = Get-EnvValue "VERSION"
     try {
         if ($version) { $tag = "v" + $version.TrimStart("v") }
-        else { $tag = (Invoke-RestMethod "https://api.github.com/repos/$HostRepo/releases/latest" -TimeoutSec 20).tag_name }
+        else { $tag = Get-LatestReleaseTag }
     } catch { $tag = "" }
     if (-not $tag) {
         Write-Host "Couldn't check for newer scripts (no internet, or GitHub didn't answer); the app is still updated."
@@ -292,16 +330,34 @@ function Wait-UntilUp {
     Fail "The app didn't come up within 3 minutes. See what happened with logs.cmd"
 }
 
+# Returns $false when anything couldn't be copied, so an update doesn't go ahead without a backup
 function Backup {
     $dir = "backups\" + (Get-Date -Format "yyyy-MM-dd_HHmmss")
     New-Item -ItemType Directory -Force $dir | Out-Null
-    docker compose exec -T db pg_dump -U dndnotes -d dndnotes -Fc -f /tmp/dndnotes.dump
-    docker compose cp db:/tmp/dndnotes.dump "$dir\dndnotes.dump"
-    docker compose cp app:/app/data "$dir\data"
+    docker compose exec -T db pg_dump -U dndnotes -d dndnotes -Fc -f /tmp/dndnotes.dump | Out-Host
+    if ($LASTEXITCODE -ne 0) { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue; return $false }
+    docker compose cp db:/tmp/dndnotes.dump "$dir\dndnotes.dump" | Out-Host
+    if ($LASTEXITCODE -ne 0) { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue; return $false }
+    # The uploads are in the app's volume: copied through its container, made (not started) if there's none yet
+    docker compose create app *> $null
+    docker compose cp app:/app/data "$dir\data" | Out-Host
+    if ($LASTEXITCODE -ne 0) { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue; return $false }
     Write-Host "`nBacked up to $dir. Keep a copy somewhere other than this machine."
     # Keep the newest KEEP_BACKUPS (default 14); older ones are removed
     $keep = Get-EnvValue "KEEP_BACKUPS"; if (-not $keep) { $keep = 14 }
     Get-ChildItem backups -Directory | Sort-Object Name -Descending | Select-Object -Skip ([int]$keep) | Remove-Item -Recurse -Force
+    return $true
+}
+
+function Start-App {
+    docker compose up -d --build
+    if ($LASTEXITCODE -ne 0) { Fail "Docker Compose couldn't start the app; see the message above. Settings are in .env." }
+}
+
+function Restart-Self([string[]]$arguments) {
+    $shell = (Get-Process -Id $PID).Path
+    & $shell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "start.ps1") @arguments
+    exit $LASTEXITCODE
 }
 
 switch ($Command) {
@@ -309,31 +365,65 @@ switch ($Command) {
         Ensure-Env
         # The very first start asks the setup questions (not when run by a scheduler, without anyone to answer)
         if ($script:NewEnv -and [Environment]::UserInteractive -and -not [Console]::IsInputRedirected) { Setup -FromStart }
-        docker compose up -d --build
-        if ($LASTEXITCODE -ne 0) { Fail "Docker Compose couldn't start the app; see the message above. Settings are in .env." }
+        # Every start but the very first: update first when there's a newer version (AUTO_UPDATE)
+        if (-not $script:NewEnv -and (Test-WantsAutoUpdate)) {
+            Write-Host "`nChecking for a newer version..."
+            $newest = Get-LatestReleaseTag
+            if (-not $newest) {
+                Write-Host "Couldn't check (no internet, or GitHub didn't answer). Starting the version you have."
+            } elseif ($newest -ne (Get-AppVersion)) {
+                if (Test-Path .app-version) {
+                    Write-Host "`nA new version is out: $newest. Updating before starting; this takes a few minutes." -ForegroundColor Cyan
+                } else {
+                    Write-Host "`nMaking sure you have the newest version ($newest) before starting; this can take a few minutes." -ForegroundColor Cyan
+                }
+                Write-Host "(To update only when you run update.cmd, set AUTO_UPDATE=false in .env.)"
+                Restart-Self @("update", "from-start")
+            } else {
+                Write-Host "You have the newest version ($newest)."
+            }
+        }
+        Start-App
         Wait-UntilUp
+        if (-not (Test-Path .app-version)) { Save-AppVersion }
     }
     "update" {
         Ensure-Env
         # The second round ("refreshed") is the new version of this script, started below after the files changed
         if ($Rest -notcontains "refreshed") {
-            if ((docker compose ps --status running --services 2>$null) -contains "db") { Backup }
-            if (Update-Files) {
-                $shell = (Get-Process -Id $PID).Path
-                & $shell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "start.ps1") update refreshed
-                exit $LASTEXITCODE
+            Write-Host "`nStep 1 of 3: backing up your data (into backups\)..." -ForegroundColor Cyan
+            if (-not (Start-DbForBackup) -or -not (Backup)) {
+                if ($Rest -contains "from-start") {
+                    Write-Host "`nCouldn't make a backup, so not updating now. Starting the version you have; run update.cmd later." -ForegroundColor Yellow
+                    Start-App
+                    Wait-UntilUp
+                    exit 0
+                }
+                Fail "Couldn't make a backup, so nothing was updated. See what's wrong with: docker compose ps"
             }
+            if (Update-Files) { Restart-Self @("update", "refreshed") }
         }
+        $newest = Get-EnvValue "VERSION"
+        if ($newest) { $newest = "v" + $newest.TrimStart("v") } else { $newest = Get-LatestReleaseTag }
+        $what = if ($newest) { $newest } else { "the newest version" }
+        Write-Host "`nStep 2 of 3: downloading $what (progress below; can take a few minutes)..." -ForegroundColor Cyan
         # --ignore-buildable: skip an app you build yourself (compose.build.yaml); older Compose versions lack it
         docker compose pull --ignore-buildable 2>$null; if ($LASTEXITCODE -ne 0) { docker compose pull }
-        docker compose up -d --build
-        if ($LASTEXITCODE -ne 0) { Fail "Docker Compose couldn't start the app; see the message above. Settings are in .env." }
+        $pulled = ($LASTEXITCODE -eq 0)
+        if ($pulled) {
+            Write-Host "`nStep 3 of 3: starting it..." -ForegroundColor Cyan
+        } else {
+            # Not remembered as updated, so the next start tries again
+            Write-Host "`nCouldn't download the new version (no connection to the image registry?). Starting the version you have; the next start tries again." -ForegroundColor Yellow
+        }
+        Start-App
         # The replaced version's image is now unused; free the space
-        docker image prune -f | Out-Null
+        if ($pulled) { docker image prune -f | Out-Null }
         Wait-UntilUp
+        if ($pulled) { Save-AppVersion $newest }
     }
     "setup" { Setup }
-    "backup" { Backup }
+    "backup" { if (-not (Backup)) { Fail "The backup didn't complete; see the message above." } }
     "logs" { docker compose logs -f app }
     "stop" { docker compose stop; Write-Host "`nStopped. Start again with start.cmd" }
     "admin" { docker compose exec app dotnet DndNotes.Api.dll admin @Rest }

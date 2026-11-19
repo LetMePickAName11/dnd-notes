@@ -101,11 +101,14 @@ That's the most private option, but every player has to set up the VPN.
 
 ## Updating
 
-Run `update` (`update.cmd` on Windows, `./update.sh` on Linux and Mac).
+`start` updates by itself: when a newer version is out, it says so, backs up and updates before starting (a few
+minutes, mostly downloading). If the backup doesn't work out, it starts the version you have instead and doesn't
+update. To update only when you choose, set `AUTO_UPDATE=false` in `.env` and run `update` (`update.cmd` on
+Windows, `./update.sh` on Linux and Mac) yourself.
 
-It does everything in one go:
+An update does everything in one go:
 
-1. makes a backup;
+1. makes a backup, and stops there if it can't;
 2. brings the files in this folder up to date: the scripts, `compose.yaml`, `Caddyfile`, `.env.example` and this
    README. With a git clone that's `git pull`; otherwise it downloads them from the release. `.env` and `backups/`
    are never touched;
@@ -113,8 +116,8 @@ It does everything in one go:
    a scheduler, without anyone to answer, it uses the defaults and says so.) Nothing already in `.env` changes;
 4. downloads the new version of the app and restarts. Database changes are applied when the app starts.
 
-To stay on one release, set `VERSION` in `.env` (e.g. `VERSION=0.3.0`); `update` then only changes something
-after you change that number. The Releases page lists what changed in each version.
+To stay on one release, set `VERSION` in `.env` (e.g. `VERSION=0.3.0`); `start` then doesn't update, and `update`
+only changes something after you change that number. The Releases page lists what changed in each version.
 
 Since `update` replaces `compose.yaml` and `Caddyfile`, don't change those: put your own additions in a
 `compose.override.yaml` next to them, which Docker Compose reads on top of `compose.yaml` and `update` leaves alone.
@@ -168,7 +171,25 @@ the command line on the server:
 ./admin.sh reset-link <username>  # prints a reset link to open in a browser (works once, for a day)
 ./admin.sh unlock <username>      # lift a lockout after too many wrong passwords
 ./admin.sh promote <username>     # make someone else an admin too
+./admin.sh blocked                # addresses blocked after too many wrong passwords
+./admin.sh unblock <address>      # let one in again, e.g. your own
 ```
+
+**Recognised devices.** A browser that has logged into an account before is recognised (by a cookie the server
+signs). Someone guessing a player's password elsewhere can't lock that player out: their own browser keeps logging in
+normally. Only devices that never logged into the account wait when it's under attack (up to 15 minutes).
+
+**Blocked addresses.** Three wrong passwords from one internet address block it for good, so nobody gets to keep
+guessing. The admin unblocks it on the Server page (Blocked addresses), which lists the usernames tried from it.
+This computer and your home network are never blocked, and recognised devices get through anyway. If you're the one
+blocked on a new device while away from home, unblock your address with `admin unblock` on the server, or from home.
+
+**Visitors' addresses (Windows and Mac).** Docker Desktop hides visitors' real internet addresses from the app:
+every visitor seems to come from Docker's own address. Blocking addresses then can't work (it simply does nothing),
+and logins are protected by recognised devices and per-account limits instead, which is enough for a group's server.
+Unknown devices then share one budget of login requests, so it's three times as large there (30 a minute).
+The Server page says when this is the case. On Linux, with Docker itself rather than Docker Desktop, the app sees
+real addresses and blocking works too.
 
 On Windows run `.\admin.cmd list` and so on in a terminal in this folder; without the scripts,
 `docker compose exec app dotnet DndNotes.Api.dll admin ...`.

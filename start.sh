@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Runs your own server. Each task has its own file next to this one:
-#   ./start.sh       first run and every start: asks a few questions the first time, starts, waits until it's up
+#   ./start.sh       first run and every start: asks a few questions the first time, updates to the newest version
+#                    when there is one (AUTO_UPDATE in .env), starts, waits until it's up
 #   ./setup.sh       asks the questions again, e.g. to go from "only this computer" to online
 #   ./update.sh      back up, download the newest version, then restart
 #   ./backup.sh      copy the database and uploads into ./backups/<date>, keeping the newest 14
@@ -206,6 +207,35 @@ add_missing_settings() {
 # Where the files for hosts are published (the release zips this folder came from)
 HOST_REPO="LetMePickAName11/dnd-notes"
 
+# The newest release, e.g. v0.6.0; empty without internet (or when GitHub doesn't answer)
+latest_release_tag() {
+  curl -fsSL --max-time 20 "https://api.github.com/repos/${HOST_REPO}/releases/latest" 2>/dev/null \
+    | grep -m1 '"tag_name"' | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/' || true
+}
+
+# Whether start updates by itself: unless AUTO_UPDATE=false, or VERSION pins a release
+wants_auto_update() {
+  local auto; auto="$(env_value AUTO_UPDATE | tr '[:upper:]' '[:lower:]')"
+  [ "$auto" != false ] && [ "$auto" != no ] && [ -z "$(env_value VERSION)" ]
+}
+
+# Which release runs here, written after each start or update (compared with the newest on start)
+remember_version() {
+  local tag="${1:-}"
+  [ -n "$tag" ] || tag="$(latest_release_tag)"
+  [ -z "$tag" ] || printf '%s\n' "$tag" > .app-version
+}
+
+# Starts the database for a backup (after a reboot it may not run yet) and waits until it answers
+db_up_for_backup() {
+  docker compose up -d db >/dev/null 2>&1 || return 1
+  for _ in $(seq 1 30); do
+    docker compose exec -T db pg_isready -U dndnotes -d dndnotes >/dev/null 2>&1 && return 0
+    sleep 2
+  done
+  return 1
+}
+
 # Brings this folder's files (scripts, compose.yaml, Caddyfile, .env.example, README) up to date: with git if it's a
 # git clone, otherwise by downloading the release (VERSION in .env, or the newest). .env and backups/ aren't touched.
 # Prints "changed" when something changed, so the caller can start the new scripts.
@@ -220,8 +250,7 @@ refresh_files() {
   if [ -n "$version" ]; then
     tag="v${version#v}"
   else
-    tag="$(curl -fsSL --max-time 20 "https://api.github.com/repos/${HOST_REPO}/releases/latest" 2>/dev/null \
-      | grep -m1 '"tag_name"' | sed -E 's/.*"tag_name": *"([^"]+)".*/\1/' || true)"
+    tag="$(latest_release_tag)"
   fi
   if [ -z "$tag" ]; then
     echo "Couldn't check for newer scripts (no internet, or GitHub didn't answer); the app is still updated." >&2
@@ -262,12 +291,15 @@ wait_until_up() {
   fail "The app didn't come up within 3 minutes. See what happened with: ./logs.sh"
 }
 
+# Fails (returns 1) when anything couldn't be copied, so an update doesn't go ahead without a backup
 backup() {
   local dir; dir="backups/$(date +%Y-%m-%d_%H%M%S)"
   mkdir -p "$dir"
-  docker compose exec -T db pg_dump -U dndnotes -d dndnotes -Fc -f /tmp/dndnotes.dump
-  docker compose cp db:/tmp/dndnotes.dump "$dir/dndnotes.dump"
-  docker compose cp app:/app/data "$dir/data"
+  docker compose exec -T db pg_dump -U dndnotes -d dndnotes -Fc -f /tmp/dndnotes.dump || { rm -rf "$dir"; return 1; }
+  docker compose cp db:/tmp/dndnotes.dump "$dir/dndnotes.dump" || { rm -rf "$dir"; return 1; }
+  # The uploads are in the app's volume: copied through its container, made (not started) if there's none yet
+  docker compose create app >/dev/null 2>&1 || true
+  docker compose cp app:/app/data "$dir/data" || { rm -rf "$dir"; return 1; }
   chmod -R go-rwx backups 2>/dev/null || true
   say "Backed up to $dir. Keep a copy somewhere other than this machine."
   # Keep the newest KEEP_BACKUPS (default 14); older ones are removed
@@ -280,24 +312,63 @@ case "${1:-start}" in
     ensure_env
     # The very first start asks the setup questions (not when run by a scheduler, without a terminal)
     if [ "${NEW_ENV:-0}" = 1 ] && [ -t 0 ]; then setup from-start; fi
+    # Every start but the very first: update first when there's a newer version (AUTO_UPDATE)
+    if [ "${NEW_ENV:-0}" != 1 ] && wants_auto_update; then
+      say "Checking for a newer version..."
+      newest="$(latest_release_tag)"
+      if [ -z "$newest" ]; then
+        echo "Couldn't check (no internet, or GitHub didn't answer). Starting the version you have."
+      elif [ "$newest" != "$(cat .app-version 2>/dev/null || true)" ]; then
+        if [ -f .app-version ]; then
+          say "A new version is out: ${newest}. Updating before starting; this takes a few minutes."
+        else
+          say "Making sure you have the newest version (${newest}) before starting; this can take a few minutes."
+        fi
+        echo "(To update only when you run ./update.sh, set AUTO_UPDATE=false in .env.)"
+        exec bash ./start.sh update --from-start
+      else
+        echo "You have the newest version (${newest})."
+      fi
+    fi
     docker compose up -d --build
     wait_until_up
+    [ -f .app-version ] || remember_version
     ;;
   update)
     ensure_env
     # The second round ("--refreshed") is the new version of this script, started below after the files changed
     if [ "${2:-}" != --refreshed ]; then
-      if docker compose ps --status running --services 2>/dev/null | grep -qx db; then backup; fi
+      say "Step 1 of 3: backing up your data (into backups/)..."
+      if ! db_up_for_backup || ! backup; then
+        if [ "${2:-}" = --from-start ]; then
+          say "Couldn't make a backup, so not updating now. Starting the version you have; run ./update.sh later."
+          docker compose up -d --build
+          wait_until_up
+          exit 0
+        fi
+        fail "Couldn't make a backup, so nothing was updated. See what's wrong with: docker compose ps"
+      fi
       if [ "$(refresh_files)" = changed ]; then
         exec bash ./start.sh update --refreshed
       fi
     fi
+    newest="$(env_value VERSION)"; [ -z "$newest" ] || newest="v${newest#v}"
+    [ -n "$newest" ] || newest="$(latest_release_tag)"
+    say "Step 2 of 3: downloading ${newest:-the newest version} (progress below; can take a few minutes)..."
     # --ignore-buildable: skip an app you build yourself (compose.build.yaml); older Compose versions lack it
-    docker compose pull --ignore-buildable 2>/dev/null || docker compose pull
+    pulled=1
+    docker compose pull --ignore-buildable 2>/dev/null || docker compose pull || pulled=0
+    if [ "$pulled" = 1 ]; then
+      say "Step 3 of 3: starting it..."
+    else
+      # Not remembered as updated, so the next start tries again
+      say "Couldn't download the new version (no connection to the image registry?). Starting the version you have; the next start tries again."
+    fi
     docker compose up -d --build
     # The replaced version's image is now unused; free the space
-    docker image prune -f >/dev/null
+    [ "$pulled" = 0 ] || docker image prune -f >/dev/null
     wait_until_up
+    [ "$pulled" = 0 ] || remember_version "$newest"
     ;;
   setup) setup ;;
   backup) backup ;;
