@@ -238,9 +238,16 @@ db_up_for_backup() {
 
 # Brings this folder's files (scripts, compose.yaml, Caddyfile, .env.example, README) up to date: with git if it's a
 # git clone, otherwise by downloading the release (VERSION in .env, or the newest). .env and backups/ aren't touched.
-# Prints "changed" when something changed, so the caller can start the new scripts.
+# Prints "changed" when something changed, so the caller can start the new scripts, or "handover:<tag>" when that
+# release has no scripts anymore (the D&D Notes Dashboard took over: see hand_over).
 refresh_files() {
   if [ -d .git ]; then
+    # Before pulling: once the scripts are gone upstream, pulling would delete the one running now
+    # (Only with a branch to compare with: a clone on a detached tag has none)
+    if git rev-parse --verify --quiet '@{u}' >/dev/null && git fetch --quiet >&2 && ! git cat-file -e '@{u}:start.sh' 2>/dev/null; then
+      local newest; newest="$(latest_release_tag)"
+      [ -z "$newest" ] || { echo "handover:${newest}"; return 0; }
+    fi
     local before; before="$(git rev-parse HEAD 2>/dev/null || true)"
     git pull --ff-only >&2 || { echo "Couldn't update this folder with git; the app is still updated." >&2; return 0; }
     [ "$(git rev-parse HEAD 2>/dev/null || true)" = "$before" ] || echo changed
@@ -259,7 +266,11 @@ refresh_files() {
   if [ "$(cat .files-version 2>/dev/null || true)" = "$tag" ]; then return 0; fi
   local temporary; temporary="$(mktemp -d)"
   if curl -fsSL --max-time 120 "https://github.com/${HOST_REPO}/archive/refs/tags/${tag}.tar.gz" \
-      | tar -xz -C "$temporary" --strip-components=1 2>/dev/null && [ -f "$temporary/start.sh" ]; then
+      | tar -xz -C "$temporary" --strip-components=1 2>/dev/null && [ -f "$temporary/compose.yaml" ] && [ ! -f "$temporary/start.sh" ]; then
+    rm -rf "$temporary"
+    echo "handover:${tag}"
+    return 0
+  elif [ -f "$temporary/start.sh" ]; then
     rm -f "$temporary/.env" && rm -rf "$temporary/backups"
     cp -Rf "$temporary"/. ./
     chmod +x ./*.sh 2>/dev/null || true
@@ -270,6 +281,64 @@ refresh_files() {
     echo "Couldn't download the files of ${tag}; the app is still updated." >&2
   fi
   rm -rf "$temporary"
+}
+
+# From the release that removes these scripts on, D&D Notes runs with the D&D Notes Dashboard: one program for
+# everything these scripts do, with a page in the browser. This downloads it into this folder (checked against the
+# release's checksums), lets it finish the update, and opens it. Returns (instead of exiting) when it can't, so the
+# update carries on with these scripts and the next one tries again.
+hand_over() {
+  local tag="$1" archive program temporary expected actual
+  case "$(uname -s)-$(uname -m)" in
+    Darwin-*) archive=dnd-notes-mac.zip; program=./DndNotesDashboard.app/Contents/MacOS/DndNotesDashboard ;;
+    Linux-x86_64) archive=dnd-notes-linux-x64.tar.gz; program=./dnd-notes-dashboard ;;
+    *)
+      say "From ${tag} on, D&D Notes runs with the D&D Notes Dashboard, which isn't built for this computer
+($(uname -s), $(uname -m)) yet. Ask for it on GitHub (${HOST_REPO}); until then these scripts keep the version you have."
+      return 1
+      ;;
+  esac
+  temporary="$(mktemp -d)"
+  local base="https://github.com/${HOST_REPO}/releases/download/${tag}"
+  if ! curl -fsSL --max-time 300 -o "$temporary/$archive" "$base/$archive" \
+      || ! curl -fsSL --max-time 60 -o "$temporary/checksums.txt" "$base/checksums.txt"; then
+    rm -rf "$temporary"
+    say "Couldn't download the D&D Notes Dashboard of ${tag}; updating with these scripts this time, the next update tries again."
+    return 1
+  fi
+  expected="$(awk -v name="$archive" '$2 == name || $2 == "*" name { print $1 }' "$temporary/checksums.txt")"
+  actual="$({ sha256sum "$temporary/$archive" 2>/dev/null || shasum -a 256 "$temporary/$archive"; } | awk '{ print $1 }')"
+  if [ -z "$expected" ] || [ "$expected" != "$actual" ]; then
+    rm -rf "$temporary"
+    say "The D&D Notes Dashboard download didn't match its checksum, so it isn't used. Updating with these scripts this time."
+    return 1
+  fi
+  mkdir -p "$temporary/unpacked"
+  if [ "$archive" = dnd-notes-mac.zip ]; then
+    unzip -q "$temporary/$archive" -d "$temporary/unpacked"
+    rm -rf ./DndNotesDashboard.app
+    cp -R "$temporary/unpacked/DndNotesDashboard.app" ./
+  else
+    tar -xzf "$temporary/$archive" -C "$temporary/unpacked"
+    cp "$temporary/unpacked/dnd-notes/dnd-notes-dashboard" ./
+  fi
+  chmod +x "$program"
+  rm -rf "$temporary"
+  if [ "$archive" = dnd-notes-mac.zip ]; then
+    say "From now on, run D&D Notes with the D&D Notes Dashboard: double-click DndNotesDashboard.app in this folder.
+It finishes this update now, then opens its page in your browser. (These scripts aren't needed anymore.)"
+  else
+    say "From now on, run D&D Notes with the D&D Notes Dashboard: ./dnd-notes-dashboard in this folder (its page in your
+browser), or ./dnd-notes-dashboard help for the commands. It finishes this update now. (These scripts aren't needed anymore.)"
+  fi
+  local code=0
+  "$program" update || code=$?
+  if [ "$archive" = dnd-notes-mac.zip ]; then
+    open ./DndNotesDashboard.app 2>/dev/null || true
+  elif [ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]; then
+    (nohup ./dnd-notes-dashboard >/dev/null 2>&1 &)
+  fi
+  exit "$code"
 }
 
 wait_until_up() {
@@ -348,9 +417,12 @@ case "${1:-start}" in
         fi
         fail "Couldn't make a backup, so nothing was updated. See what's wrong with: docker compose ps"
       fi
-      if [ "$(refresh_files)" = changed ]; then
-        exec bash ./start.sh update --refreshed
-      fi
+      refreshed="$(refresh_files)"
+      case "$refreshed" in
+        changed) exec bash ./start.sh update --refreshed ;;
+        # Exits when the Dashboard took over; otherwise the update carries on here
+        handover:*) hand_over "${refreshed#handover:}" || true ;;
+      esac
     fi
     newest="$(env_value VERSION)"; [ -z "$newest" ] || newest="v${newest#v}"
     [ -n "$newest" ] || newest="$(latest_release_tag)"

@@ -229,7 +229,8 @@ $HostRepo = "LetMePickAName11/dnd-notes"
 
 # Brings this folder's files (scripts, compose.yaml, Caddyfile, .env.example, README) up to date: with git if it's a
 # git clone, otherwise by downloading the release (VERSION in .env, or the newest). .env and backups\ aren't touched.
-# Returns $true when something changed, so the caller can start the new scripts.
+# Returns "changed" when something changed, so the caller can start the new scripts, or "handover:<tag>" when that
+# release has no scripts anymore (the D&D Notes Dashboard took over: see Invoke-HandOver).
 # The newest release, e.g. v0.6.0; empty without internet (or when GitHub doesn't answer)
 function Get-LatestReleaseTag {
     # Older Windows PowerShell doesn't offer the TLS version GitHub needs by default
@@ -269,10 +270,29 @@ function Start-DbForBackup {
 
 function Update-Files {
     if (Test-Path .git) {
+        # Before pulling: once the scripts are gone upstream, pulling would delete the one running now.
+        # (Windows PowerShell 5 stops on anything git writes to its error output while ErrorActionPreference is Stop,
+        # and "not there" is exactly what it writes there.)
+        $ErrorActionPreference = "Continue"
+        # (Only with a branch to compare with: a clone on a detached tag has none)
+        git rev-parse --verify --quiet '@{u}' *> $null
+        $fetched = ($LASTEXITCODE -eq 0)
+        if ($fetched) {
+            git fetch --quiet 2>&1 | Out-Host
+            $fetched = ($LASTEXITCODE -eq 0)
+        }
+        git cat-file -e '@{u}:start.ps1' 2>$null
+        $scriptsGone = $fetched -and ($LASTEXITCODE -ne 0)
+        $ErrorActionPreference = "Stop"
+        if ($scriptsGone) {
+            $newest = Get-LatestReleaseTag
+            if ($newest) { return "handover:$newest" }
+        }
         $before = git rev-parse HEAD 2>$null
         git pull --ff-only | Out-Host
-        if ($LASTEXITCODE -ne 0) { Write-Host "Couldn't update this folder with git; the app is still updated."; return $false }
-        return ((git rev-parse HEAD 2>$null) -ne $before)
+        if ($LASTEXITCODE -ne 0) { Write-Host "Couldn't update this folder with git; the app is still updated."; return "" }
+        if ((git rev-parse HEAD 2>$null) -ne $before) { return "changed" }
+        return ""
     }
     # Older Windows PowerShell doesn't offer the TLS version GitHub needs by default
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -283,9 +303,9 @@ function Update-Files {
     } catch { $tag = "" }
     if (-not $tag) {
         Write-Host "Couldn't check for newer scripts (no internet, or GitHub didn't answer); the app is still updated."
-        return $false
+        return ""
     }
-    if ((Test-Path .files-version) -and ((Get-Content .files-version -TotalCount 1) -eq $tag)) { return $false }
+    if ((Test-Path .files-version) -and ((Get-Content .files-version -TotalCount 1) -eq $tag)) { return "" }
     $temporary = Join-Path ([System.IO.Path]::GetTempPath()) ("dnd-notes-" + [Guid]::NewGuid())
     try {
         New-Item -ItemType Directory $temporary | Out-Null
@@ -294,19 +314,59 @@ function Update-Files {
         Expand-Archive $zip -DestinationPath (Join-Path $temporary "files")
         # The zip holds one folder, e.g. dnd-notes-0.4.3
         $folder = Get-ChildItem (Join-Path $temporary "files") -Directory | Select-Object -First 1
+        if ($folder -and (Test-Path (Join-Path $folder.FullName "compose.yaml")) -and -not (Test-Path (Join-Path $folder.FullName "start.ps1"))) {
+            return "handover:$tag"
+        }
         if (-not $folder -or -not (Test-Path (Join-Path $folder.FullName "start.ps1"))) { throw "not the expected files" }
         Remove-Item (Join-Path $folder.FullName ".env"), (Join-Path $folder.FullName "backups") -Recurse -Force -ErrorAction SilentlyContinue
         # -Force: also the files starting with a dot (.env.example, .gitignore)
         Get-ChildItem $folder.FullName -Force | Copy-Item -Destination $PSScriptRoot -Recurse -Force
         [System.IO.File]::WriteAllLines((Join-Path $PSScriptRoot ".files-version"), [string[]]@($tag))
         Write-Host "Updated this folder's scripts and settings files to $tag."
-        return $true
+        return "changed"
     } catch {
         Write-Host "Couldn't download the files of $tag; the app is still updated."
-        return $false
+        return ""
     } finally {
         Remove-Item $temporary -Recurse -Force -ErrorAction SilentlyContinue
     }
+}
+
+# From the release that removes these scripts on, D&D Notes runs with the D&D Notes Dashboard: one program for
+# everything these scripts do, with a page in the browser. This downloads it into this folder (checked against the
+# release's checksums), lets it finish the update, and opens it. Returns (instead of exiting) when it can't, so the
+# update carries on with these scripts and the next one tries again.
+function Invoke-HandOver($tag) {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $base = "https://github.com/$HostRepo/releases/download/$tag"
+    $temporary = Join-Path ([System.IO.Path]::GetTempPath()) ("dnd-notes-" + [Guid]::NewGuid())
+    $program = Join-Path $PSScriptRoot "DndNotesDashboard.exe"
+    try {
+        New-Item -ItemType Directory $temporary | Out-Null
+        $zip = Join-Path $temporary "dnd-notes-windows.zip"
+        $sums = Join-Path $temporary "checksums.txt"
+        Invoke-WebRequest "$base/dnd-notes-windows.zip" -OutFile $zip -UseBasicParsing -TimeoutSec 300
+        Invoke-WebRequest "$base/checksums.txt" -OutFile $sums -UseBasicParsing -TimeoutSec 60
+        $expected = Get-Content $sums | ForEach-Object { if ($_ -match "^([0-9a-f]{64})\s+\*?dnd-notes-windows\.zip$") { $Matches[1] } } | Select-Object -First 1
+        $actual = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+        if (-not $expected -or $expected -ne $actual) {
+            Write-Host "`nThe D&D Notes Dashboard download didn't match its checksum, so it isn't used. Updating with these scripts this time." -ForegroundColor Yellow
+            return
+        }
+        Expand-Archive $zip -DestinationPath (Join-Path $temporary "files")
+        Copy-Item (Join-Path $temporary "files\DndNotesDashboard.exe") $program -Force
+    } catch {
+        Write-Host "`nCouldn't download the D&D Notes Dashboard of $tag; updating with these scripts this time, the next update tries again." -ForegroundColor Yellow
+        return
+    } finally {
+        Remove-Item $temporary -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host "`nFrom now on, run D&D Notes with the D&D Notes Dashboard: double-click DndNotesDashboard.exe in this folder." -ForegroundColor Cyan
+    Write-Host "It finishes this update now, then opens its page in your browser. (These scripts aren't needed anymore.)"
+    & $program update
+    $code = $LASTEXITCODE
+    Start-Process $program -WorkingDirectory $PSScriptRoot
+    exit $code
 }
 
 function Wait-UntilUp {
@@ -401,7 +461,10 @@ switch ($Command) {
                 }
                 Fail "Couldn't make a backup, so nothing was updated. See what's wrong with: docker compose ps"
             }
-            if (Update-Files) { Restart-Self @("update", "refreshed") }
+            $refreshed = Update-Files
+            if ($refreshed -eq "changed") { Restart-Self @("update", "refreshed") }
+            # Exits when the Dashboard took over; otherwise the update carries on here
+            if ($refreshed -like "handover:*") { Invoke-HandOver $refreshed.Substring("handover:".Length) }
         }
         $newest = Get-EnvValue "VERSION"
         if ($newest) { $newest = "v" + $newest.TrimStart("v") } else { $newest = Get-LatestReleaseTag }

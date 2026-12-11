@@ -7,3 +7,13 @@ backups/
 .files-version
 # Which release runs here (written by start and update, to see whether a newer one is out)
 .app-version
+# The D&D Notes Dashboard and what it keeps next to itself (downloaded from the release, not part of a git clone)
+DndNotesDashboard.exe
+DndNotesDashboard.exe.old
+DndNotesDashboard.app/
+DndNotesDashboard.app.old/
+dnd-notes-dashboard
+dnd-notes-dashboard.old
+.dashboard-session
+.dashboard-download/
+old-scripts/
