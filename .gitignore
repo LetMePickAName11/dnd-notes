@@ -5,7 +5,7 @@
 backups/
 # Which release the files in this folder came from (written by update when this folder isn't a git clone)
 .files-version
-# Which release runs here (written by start and update, to see whether a newer one is out)
+# Left by the old scripts (the Dashboard removes it)
 .app-version
 # The D&D Notes Dashboard and what it keeps next to itself (downloaded from the release, not part of a git clone)
 DndNotesDashboard.exe

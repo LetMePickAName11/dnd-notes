@@ -63,7 +63,7 @@ need it.
 | Update | What's new in the newest version, and Update now |
 | Backups | Back up now, the backups made so far, how many to keep |
 | Accounts | Password reset links, unlocking accounts and addresses, making someone admin: for when someone can't get into the app itself |
-| Settings | Who can reach the server, email, updating on start, and a few advanced settings |
+| Settings | Who can reach the server, who can join (sign-up and image uploads), email, updating on start, and a few advanced settings |
 | Logs | What the app is doing, live, to copy when asking for help |
 
 ### Without the page
@@ -225,8 +225,8 @@ As the admin you get a **Server** page (next to Settings) with:
 
 - an overview: version, accounts, games, image storage per game and free disk space, and who can reach the
   server (with a warning when you're not using the address players get);
-- who may create accounts (overrides `REGISTRATION` in `.env` until you set it back);
-- who may upload images (overrides `IMAGE_UPLOADS` the same way);
+- who may create accounts and who may upload images (shown there; the host changes them in the Dashboard's Settings,
+  which keeps them in `.env` as `REGISTRATION` and `IMAGE_UPLOADS`);
 - accounts: reset links, new accounts, usernames, unlocking, retiring and deleting;
 - all games, to take one over or **import** one from an export zip (a game moved from another server, or brought
   back from a player's export);
@@ -240,7 +240,7 @@ is doing; `docker compose logs caddy` shows the HTTPS side.
 
 ## Settings
 
-The Dashboard's Settings screen covers who can reach the server, email, updating and the usual limits. Everything is
+The Dashboard's Settings screen covers who can reach the server, who can join, email, updating and the usual limits. Everything is
 in `.env`, in four groups: basics, who can reach the server, email, and advanced settings you can usually leave
 alone. `.env.example` explains each one. After editing `.env` by hand, start the server again to apply it (Stop,
 then Start). Less common settings (external login through Keycloak/Authentik, rate limits) can be added to the `app`
@@ -248,8 +248,8 @@ service's `environment` in a `compose.override.yaml`.
 
 | What | Where |
 | --- | --- |
-| Who can sign up | `REGISTRATION`: `Open`, `InviteOnly` (default) or `Closed` |
-| Who can upload images | `IMAGE_UPLOADS`: `Everyone` (default) or `GameOwners` (each game's owner and the server's admins; players pick from the images shared with them) |
+| Who can sign up | Settings, Who can join (`REGISTRATION`: `Open`, `InviteOnly` (default) or `Closed`) |
+| Who can upload images | Settings, Who can join (`IMAGE_UPLOADS`: `Everyone` (default) or `GameOwners`: each game's owner and the server's admins; players pick from the images shared with them) |
 | Password reset emails | Settings, Email (`SMTP_*`); without them the admin makes reset links on the Server page |
 | Image sizes | `MAX_IMAGE_SIDE`: images are stored at most this many pixels wide or tall (default 8192); browsers shrink bigger ones before uploading. Raising it, raise `MEMORY_LIMIT` too. `MAX_UPLOAD_BYTES`: largest file per upload (default 10 MB, at most 50 MB) |
 | Image storage | `MAX_BYTES_PER_GAME`, `MAX_BYTES_PER_USER`, `MAX_TOTAL_BYTES`, counted after conversion to WebP. The server's admins only count against the total |
