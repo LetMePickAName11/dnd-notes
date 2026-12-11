@@ -1,4 +1,4 @@
-# Self-hosting: run ./start.sh (Linux, Mac) or start.cmd (Windows). See README.md.
+# Self-hosting: run the D&D Notes Dashboard next to this file. See README.md.
 # By hand: copy .env.example to .env, fill it in, then `docker compose up -d`.
 # Without HTTPS the app is on http://localhost:8080, from this machine only (see BIND_ADDRESS).
 # With COMPOSE_PROFILES=https and DOMAIN set, Caddy serves it on https://DOMAIN.
